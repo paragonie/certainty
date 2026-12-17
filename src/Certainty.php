@@ -15,6 +15,7 @@ class Certainty
     const string CHRONICLE_CLIENT_ID = 'Chronicle-Client-Key-ID';
     const string ED25519_HEADER = 'Body-Signature-Ed25519';
     const string TRUST_DEFAULT = 'Mozilla';
+    const int DEFAULT_CONNECT_TIMEOUT = 5;
 
     /**
      * @param Fetch|null $fetch
@@ -23,8 +24,10 @@ class Certainty
      * @return Client
      * @throws SodiumException
      */
-    public static function getGuzzleClient(?Fetch $fetch = null, int $timeout = 5): Client
-    {
+    public static function getGuzzleClient(
+        ?Fetch $fetch = null,
+        int $timeout = self::DEFAULT_CONNECT_TIMEOUT
+    ): Client {
         $options = ['verify' => true];
         if (!\is_null($fetch)) {
             try {

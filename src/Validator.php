@@ -48,14 +48,21 @@ class Validator
      */
     protected string $chroniclePublicKey = '';
 
+    private int $connectTimeout = Certainty::DEFAULT_CONNECT_TIMEOUT;
+
     /**
      * Validator constructor.
      *
      * @param string $chronicleUrl
      * @param string $chroniclePublicKey
+     * @param int $connectTimeout Connection timeout in seconds for Chronicle requests
      */
-    public function __construct(string $chronicleUrl = '', string $chroniclePublicKey = '')
-    {
+    public function __construct(
+        string $chronicleUrl = '',
+        string $chroniclePublicKey = '',
+        int $connectTimeout = Certainty::DEFAULT_CONNECT_TIMEOUT
+    ) {
+        $this->connectTimeout = $connectTimeout;
         if (!$chronicleUrl) {
             $chronicleUrl = (string) static::CHRONICLE_URL;
         }
@@ -147,7 +154,10 @@ class Validator
         $publicKey = Base64UrlSafe::decode($this->chroniclePublicKey);
 
         /** @var Client $guzzle */
-        $guzzle = Certainty::getGuzzleClient(new Fetch(dirname($bundle->getFilePath())));
+        $guzzle = Certainty::getGuzzleClient(
+            new Fetch(dirname($bundle->getFilePath())),
+            $this->connectTimeout
+        );
 
         // We could catch the ConnectException, but let's not.
         /** @var Response $response */

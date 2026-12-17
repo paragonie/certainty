@@ -42,6 +42,8 @@ class Fetch
      */
     protected string $chroniclePublicKey = '';
 
+    protected int $connectTimeout = Certainty::DEFAULT_CONNECT_TIMEOUT;
+
     /**
      * List of bundles that have just been downloaded (e.g. RemoteFetch)
      * @var array<int, string> $unverified
@@ -101,7 +103,11 @@ class Fetch
             if ($bundle->hasCustom()) {
                 $validator = $bundle->getValidator();
             } else {
-                $validator = new Validator($this->chronicleUrl, $this->chroniclePublicKey);
+                $validator = new Validator(
+                    $this->chronicleUrl,
+                    $this->chroniclePublicKey,
+                    $this->connectTimeout
+                );
             }
 
             if (!$validator::checkSha256Sum($bundle)) {

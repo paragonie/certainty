@@ -2,6 +2,7 @@
 namespace ParagonIE\Certainty;
 
 use Composer\Script\Event;
+use GuzzleHttp\Exception\ConnectException;
 
 /**
  * Class Composer
@@ -12,6 +13,7 @@ class Composer
     /**
      * @param Event $event
      *
+     * @throws ConnectException
      * @throws Exception\CertaintyException
      * @throws \SodiumException
      * @return void
@@ -28,9 +30,22 @@ class Composer
         require_once $vendorDir . '/autoload.php';
 
         $dataDir = \dirname($vendorDir) . '/data';
-        (new RemoteFetch($dataDir))->getLatestBundle(false, false);
-        self::dos2unixAll($dataDir);
-        (new RemoteFetch($dataDir))->getLatestBundle();
+        $fetch = new RemoteFetch($dataDir, connectTimeout: 30);
+        $maxAttempts = \getenv('GITHUB_ACTIONS') === 'true' ? 3 : 1;
+        for ($attempt = 1; $attempt <= $maxAttempts; ++$attempt) {
+            try {
+                $fetch->getLatestBundle(false, false);
+                self::dos2unixAll($dataDir);
+                $fetch->getLatestBundle();
+                break;
+            } catch (ConnectException $ex) {
+                if ($attempt === $maxAttempts) {
+                    throw $ex;
+                }
+                $event->getIO()->writeError("Certainty connection failed. Retrying in {$attempt}s.");
+                \sleep($attempt);
+            }
+        }
 
         echo '[OK] Remote Fetch of latest CACert Bundle', PHP_EOL;
     }

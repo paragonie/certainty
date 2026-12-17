@@ -48,7 +48,7 @@ class RemoteFetch extends Fetch
      * @param DateInterval|string|null $timeout
      * @param string $chronicleUrl
      * @param string $chroniclePublicKey
-     * @param int $connectTimeout
+     * @param int $connectTimeout Connection timeout in seconds for bundle and Chronicle requests
      *
      * @throws CertaintyException
      * @throws SodiumException
@@ -62,9 +62,10 @@ class RemoteFetch extends Fetch
         DateInterval|string|null $timeout = null,
         string $chronicleUrl = '',
         string $chroniclePublicKey = '',
-        int $connectTimeout = 5
+        int $connectTimeout = Certainty::DEFAULT_CONNECT_TIMEOUT
     ) {
         parent::__construct($dataDir);
+        $this->connectTimeout = $connectTimeout;
         $this->url = $url;
 
         if (\is_null($http)) {
