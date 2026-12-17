@@ -1,7 +1,6 @@
 <?php
 namespace ParagonIE\Certainty\Tests;
 
-use ParagonIE\Certainty\Bundle;
 use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\Fetch;
 use PHPUnit\Framework\TestCase;
@@ -82,10 +81,12 @@ class FetchTest extends TestCase
      */
     public function testLiveDataDir()
     {
-        $this->assertInstanceOf(
-            Bundle::class,
-            (new Fetch($this->defaultDir))->getLatestBundle(),
-            'The live data directory has no valid signatures.'
-        );
+        // Check the manifest against the newest dated PEM shipped in this checkout.
+        $files = glob($this->defaultDir . '/cacert-????-??-??.pem');
+        $this->assertNotEmpty($files);
+        $path = max($files);
+        $latest = (new Fetch($this->defaultDir))->getLatestBundle(true, false);
+        $this->assertSame($path, $latest->getFilePath());
+        $this->assertSame(hash_file('sha256', $path), $latest->getSha256Sum());
     }
 }

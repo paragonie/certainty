@@ -32,9 +32,13 @@ jobs:
           ini-values: post_max_size=256M, max_execution_time=180
           tools: psalm, phpunit:${{ matrix.phpunit-versions }}
 
+      # The autoload hook refreshes data/ from master, which can lag this checkout.
       - name: Install dependencies
-        run: composer update
+        run: composer update --no-scripts
 
       - name: PHPUnit tests
         run: vendor/bin/phpunit
+
+      - name: Test Composer bundle refresh
+        run: composer dump-autoload
 

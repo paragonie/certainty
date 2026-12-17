@@ -1,6 +1,9 @@
 <?php
 namespace ParagonIE\Certainty\Tests;
 
+use GuzzleHttp\Client;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Psr7\Response;
 use ParagonIE\Certainty\Composer;
 use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\RemoteFetch;
@@ -90,27 +93,21 @@ class RemoteFetchTest extends TestCase
         if (!$this->ranOnce) {
             $this->before();
         }
-        $files = array();
         $dir = dirname(__DIR__) . '/data';
-        foreach (glob($dir . '/cacert-*.pem') as $file) {
-            $pieces = explode('/', $file);
-            $filename = array_pop($pieces);
-            if (preg_match('/^cacert\-(\d+)\-(\d+)\-(\d+).pem$/', $filename, $m)) {
-                $i = (int) ($m[1] . $m[2] . $m[3]);
-                $files[$i] = $file;
-            }
-        }
-        krsort($files);
-        $path = array_shift($files);
+        $rows = json_decode(file_get_contents($dir . '/ca-certs.json'), true, flags: JSON_THROW_ON_ERROR);
+        [$unlisted, $latest, $older] = $rows;
 
-        $fetch = new RemoteFetch($dir);
-        $this->assertSame(
-            $path,
-            $fetch->getLatestBundle()->getFilePath()
-        );
-        $this->assertSame(
-            hash_file('sha256', $path),
-            $fetch->getLatestBundle()->getSha256Sum()
-        );
+        // A cached remote manifest can lag the PEM files already on disk.
+        foreach ([$unlisted, $latest, $older] as $row) {
+            copy($dir . '/' . $row['file'], $this->dir . '/' . $row['file']);
+        }
+        Composer::dos2unixAll($this->dir);
+        $http = new Client(['handler' => new MockHandler([
+            new Response(200, [], json_encode([$older, $latest], JSON_THROW_ON_ERROR))
+        ])]);
+        $fetch = new RemoteFetch($this->dir, http: $http);
+        $bundle = $fetch->getLatestBundle();
+        $this->assertSame($this->dir . '/' . $latest['file'], $bundle->getFilePath());
+        $this->assertSame(hash_file('sha256', $bundle->getFilePath()), $bundle->getSha256Sum());
     }
 }
