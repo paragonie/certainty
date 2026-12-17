@@ -78,10 +78,10 @@ See [the documentation](docs/README.md).
 
 ## What Certainty Does
 
-Certainty maintains a repository of all the `cacert.pem` files since 2017, along with a sha256sum and
-Ed25519 signature of each file. When you request the latest bundle, Certainty will check both these
-values (the latter can only be signed by a key held by Paragon Initiative Enterprises, LLC) for each
-entry in the JSON value, and return the latest bundle that passes validation.
+Certainty includes recent `cacert.pem` bundles and records each file's SHA-256 checksum
+and Ed25519 signature in `data/ca-certs.json`. When you request the latest bundle,
+Certainty checks candidates from newest to oldest and returns the first one that
+passes the configured checks.
 
 The cacert.pem files contained within are [reproducible from Mozilla's bundle](https://curl.haxx.se/docs/mk-ca-bundle.html).
 
