@@ -1,13 +1,17 @@
 <?php
+declare(strict_types=1);
 namespace ParagonIE\Certainty;
 
 use ParagonIE\Certainty\Exception\{
     BundleException,
     CertaintyException,
     EncodingException,
-    FilesystemException
+    FilesystemException,
+    RemoteException
 };
+use GuzzleHttp\Exception\GuzzleException;
 use SodiumException;
+use function extension_loaded, file_put_contents, preg_replace, uksort, unlink;
 
 /**
  * Class Fetch
@@ -70,7 +74,12 @@ class Fetch
      *                                         inside a Chronicle instance?
      * @return Bundle
      *
+     * @throws BundleException
      * @throws CertaintyException
+     * @throws EncodingException
+     * @throws FilesystemException
+     * @throws GuzzleException
+     * @throws RemoteException
      * @throws SodiumException
      */
     public function getLatestBundle(?bool $checkEd25519Signature = null, ?bool $checkChronicle = null): Bundle
@@ -84,51 +93,71 @@ class Fetch
             $checkChronicle = (static::CHECK_CHRONICLE_BY_DEFAULT && $sodiumCompatIsntSlow);
         }
 
-        $bundleIndex = 0;
         $bundlesAvailable = $this->listBundles('', $this->trustChannel);
         if (empty($bundlesAvailable)) {
             throw new BundleException('No bundles were found in the data directory.');
         }
-        foreach ($bundlesAvailable as $bundle) {
+        foreach ($bundlesAvailable as $bundleIndex => $bundle) {
             if ($bundle->hasCustom()) {
                 $validator = $bundle->getValidator();
             } else {
                 $validator = new Validator($this->chronicleUrl, $this->chroniclePublicKey);
             }
 
-            // If the SHA256 doesn't match, fail fast.
-            if ($validator::checkSha256Sum($bundle)) {
-                $valid = true;
-                if ($checkEd25519Signature) {
-                    $valid = $validator->checkEd25519Signature($bundle);
-                    if (!$valid) {
-                        $this->markBundleAsBad($bundleIndex, 'Ed25519 signature mismatch');
-                    }
-                }
-                if ($conditionalChronicle && $checkChronicle) {
-                    // Conditional Chronicle check (only on first brush):
-                    $index = array_search($bundle->getFilePath(), $this->unverified, true);
-                    if ($index !== false) {
-                        $validChronicle = $validator->checkChronicleHash($bundle);
-                        if ($validChronicle) {
-                            unset($this->unverified[$index]);
-                        } else {
-                            $this->markBundleAsBad($bundleIndex, 'Chronicle');
-                        }
-                    }
-                } elseif ($checkChronicle) {
-                    // Always check Chronicle:
-                    $valid = $valid && $validator->checkChronicleHash($bundle);
-                }
-                if ($valid) {
-                    return $bundle;
-                }
-            } else {
+            if (!$validator::checkSha256Sum($bundle)) {
                 $this->markBundleAsBad($bundleIndex, 'SHA256 mismatch');
+                continue;
             }
-            ++$bundleIndex;
+            if ($checkEd25519Signature && !$validator->checkEd25519Signature($bundle)) {
+                $this->markBundleAsBad($bundleIndex, 'Ed25519 signature mismatch');
+                continue;
+            }
+            if ($checkChronicle && !$this->checkChronicle($bundle, $validator, $conditionalChronicle)) {
+                if ($conditionalChronicle) {
+                    $this->markBundleAsBad($bundleIndex, 'Chronicle');
+                }
+                continue;
+            }
+            return $bundle;
         }
         throw new BundleException('No valid bundles were found in the data directory.');
+    }
+
+    /**
+     * @throws RemoteException
+     * @throws EncodingException
+     * @throws GuzzleException
+     */
+    private function checkChronicle(Bundle $bundle, Validator $validator, bool $conditional): bool
+    {
+        if (!static::CHECK_CHRONICLE_BY_DEFAULT) {
+            return $validator->checkChronicleHash($bundle);
+        }
+
+        $cache = $this->dataDirectory . '/ca-certs-chronicle.cache';
+        $key = \hash('sha256', \serialize([
+            $bundle->getSha256Sum(),
+            $bundle->getChronicleHash(),
+            $validator::class,
+            $this->chronicleUrl ?: $validator::CHRONICLE_URL,
+            $this->chroniclePublicKey ?: $validator::CHRONICLE_PUBKEY,
+        ]));
+        $index = \array_search($bundle->getFilePath(), $this->unverified, true);
+        if ($conditional && $index === false && \is_readable($cache) && \file_get_contents($cache) === $key) {
+            return true;
+        }
+
+        if (!$validator->checkChronicleHash($bundle)) {
+            if (\is_readable($cache) && \file_get_contents($cache) === $key) {
+                unlink($cache);
+            }
+            return false;
+        }
+        $result = file_put_contents($cache, $key, LOCK_EX);
+        if ($index !== false) {
+            unset($this->unverified[$index]);
+        }
+        return $result !== false;
     }
 
     /**
@@ -176,7 +205,7 @@ class Fetch
         $data = $this->loadCaCertsFile();
         $now = (new \DateTime())->format(\DateTime::ATOM);
         $data[$index]['bad-bundle'] = 'Marked bad on ' . $now . ' for reason: ' . $reason;
-        \file_put_contents(
+        file_put_contents(
             $this->dataDirectory . '/ca-certs.json',
             json_encode($data, JSON_PRETTY_PRINT)
         );
@@ -222,8 +251,9 @@ class Fetch
     ): array {
         $data = $this->loadCaCertsFile();
         $bundles = [];
+        $dates = [];
         /** @var array<string, string> $row */
-        foreach ($data as $row) {
+        foreach ($data as $index => $row) {
             if (!isset($row['date'], $row['file'], $row['sha256'], $row['signature'], $row['trust-channel'])) {
                 // The necessary keys are not defined.
                 continue;
@@ -240,20 +270,18 @@ class Fetch
                 // Only include these.
                 continue;
             }
-            $key = (int) (\preg_replace('/[^0-9]/', '', $row['date']) . '0000');
-            while (isset($bundles[$key])) {
-                ++$key;
-            }
-            $bundles[$key] = new Bundle(
+            $dates[$index] = preg_replace('/[^0-9]/', '', $row['date']);
+            $bundles[$index] = new Bundle(
                 $this->dataDirectory . '/' . $row['file'],
                 $row['sha256'],
                 $row['signature'],
                 !empty($row['custom']) ? $row['custom'] : $customValidator,
-                isset($row['chronicle']) ? $row['chronicle'] : '',
+                $row['chronicle'] ?? '',
                 $trustChannel
             );
         }
-        \krsort($bundles);
+        // Keep the original manifest indexes for markBundleAsBad().
+        uksort($bundles, static fn ($a, $b) => $dates[$b] <=> $dates[$a] ?: $b <=> $a);
         return $bundles;
     }
 
@@ -264,10 +292,10 @@ class Fetch
      */
     protected function sodiumCompatIsntSlow(): bool
     {
-        if (\extension_loaded('sodium')) {
+        if (extension_loaded('sodium')) {
             return true;
         }
-        if (\extension_loaded('libsodium')) {
+        if (extension_loaded('libsodium')) {
             return true;
         }
         return PHP_INT_SIZE !== 4;

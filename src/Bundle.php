@@ -1,9 +1,11 @@
 <?php
+declare(strict_types=1);
 namespace ParagonIE\Certainty;
 
 use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\Exception\FilesystemException;
 use ParagonIE\ConstantTime\Hex;
+use TypeError;
 
 /**
  * Class Bundle
@@ -22,7 +24,7 @@ class Bundle
     /**
      * @var ?Validator $customValidator
      */
-    protected ?Validator $customValidator;
+    protected ?Validator $customValidator = null;
 
     /**
      * @var string $filePath
@@ -53,7 +55,7 @@ class Bundle
      * @param class-string $customValidator Fully-Qualified Class Name
      * @param string $chronicleHash         Chronicle Hash
      * @param string $trustChannel          Default trust channel for this bundle
-     * @throws \TypeError
+     * @throws TypeError
      */
     public function __construct(
         string $filePath = '',
@@ -67,20 +69,14 @@ class Bundle
         $this->sha256sum = $sha256sum;
         $this->signature = $signature;
         $this->chronicleHash = $chronicleHash;
-        if (!empty($customValidator)) {
+        if ($customValidator !== '' && \class_exists($customValidator)) {
             /** @psalm-suppress MixedMethodCall */
-            if (\class_exists($customValidator)) {
-                $newClass = new $customValidator();
-                if (!($newClass instanceof Validator)) {
-                    throw new \TypeError('Invalid validator class');
-                }
+            $validator = new $customValidator();
+            if (!$validator instanceof Validator) {
+                throw new TypeError('Invalid validator class');
             }
+            $this->customValidator = $validator;
         }
-        if (!isset($newClass)) {
-            $newClass = new Validator();
-        }
-        /** @var Validator $newClass */
-        $this->customValidator = $newClass;
         $this->trustChannel = $trustChannel;
     }
 
@@ -174,19 +170,11 @@ class Bundle
     }
 
     /**
-     * Get the custom validator (assuming one is defined).
-     *
-     * @return Validator
-     * @throws CertaintyException
-     *
-     * @psalm-suppress DocblockTypeContradiction
+     * Return the supplied validator or a default for standalone use.
      */
     public function getValidator(): Validator
     {
-        if (!isset($this->customValidator)) {
-            throw new CertaintyException('Custom class not defined');
-        }
-        return $this->customValidator;
+        return $this->customValidator ?? new Validator();
     }
 
     /**
@@ -197,6 +185,6 @@ class Bundle
      */
     public function hasCustom(): bool
     {
-        return !empty($this->customValidator);
+        return $this->customValidator !== null;
     }
 }

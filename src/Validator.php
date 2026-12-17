@@ -31,6 +31,9 @@ class Validator
     const string PRIMARY_SIGNING_PUBKEY = '1cb438a66110689f1192b511a88030f02049c40d196dc1844f9e752531fdd195';
     const string BACKUP_SIGNING_PUBKEY = 'b1b4ecee6ad36984c319579dc796edcd2e11ed30a1fa0fe8c88e99820cec1550';
 
+    // Certainty publishes Chronicle entries with a separate key. It cannot sign CA bundles.
+    private const string CHRONICLE_PUBLISHER_PUBKEY = '279596bd106444fc2041b005b907184a9403afaaeb1a817415a70d27ff9e379b';
+
     // Default Chronicle settings, if none are provided.
     const string CHRONICLE_URL = 'https://php-chronicle.pie-hosted.net/chronicle';
     const string CHRONICLE_PUBKEY = 'Bgcc1QfkP0UNgMZuHzi0hC1hA1SoVAyUrskmSkzRw3E=';
@@ -240,18 +243,12 @@ class Validator
         $publicKey = (string) Hex::encode(
             (string) Base64UrlSafe::decode($result['publickey'])
         );
-        if (
-            !SodiumUtil::hashEquals(
-                (string) static::PRIMARY_SIGNING_PUBKEY,
-                (string) $publicKey
-            )
-                &&
-            !SodiumUtil::hashEquals(
-                (string) static::BACKUP_SIGNING_PUBKEY,
-                (string) $publicKey
-            )
-        ) {
-            // This was not one of our keys.
+        $trustedKeys = [static::PRIMARY_SIGNING_PUBKEY, static::BACKUP_SIGNING_PUBKEY];
+        if (static::class === self::class) {
+            // Custom validators retain their own signing policy.
+            $trustedKeys[] = self::CHRONICLE_PUBLISHER_PUBKEY;
+        }
+        if (!\in_array($publicKey, $trustedKeys, true)) {
             return false;
         }
 

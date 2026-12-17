@@ -37,8 +37,10 @@ class RemoteFetchTest extends TestCase
         if (file_exists($this->dir . '/ca-certs.json')) {
             \unlink($this->dir . '/ca-certs.json');
         }
-        if (file_exists($this->dir . '/ca-certs.cache')) {
-            \unlink($this->dir . '/ca-certs.cache');
+        foreach (['ca-certs.cache', 'ca-certs-chronicle.cache'] as $cache) {
+            if (file_exists($this->dir . '/' . $cache)) {
+                \unlink($this->dir . '/' . $cache);
+            }
         }
         foreach(\glob($this->dir . '/*.pem') as $f) {
             $real = \realpath($f);

@@ -105,6 +105,23 @@ $fetcher = new RemoteFetch(
 );
 ```
 
+### Verifying downloaded bundles
+
+`getAllBundles()` lists bundles without validating them. 
+
+By default, `getLatestBundle()` checks the file hash, Ed25519 signature and Chronicle entry before returning a 
+downloaded bundle, even if another instance downloaded it.
+
+If a check fails, Certainty skips that bundle and tries the next newest one. If none pass, the method throws 
+`BundleException`.
+
+The download timestamp in `ca-certs.cache` controls updates. A separate local file, `ca-certs-chronicle.cache`, records 
+the last successful Chronicle lookup. A missing or mismatched record requires a new lookup, including on the first use
+of an older cache after upgrading. The file hash and signature are still checked on each call.
+
+Use `getLatestBundle(null, true)` to force a fresh Chronicle lookup. Passing `false` as the second argument skips the 
+lookup for that call and does not record a successful check.
+
 ### Changing the Time Between Remote Fetches
 
 By default, RemoteFetch will check for new certificates at most once per day. To change this
