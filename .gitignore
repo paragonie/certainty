@@ -1,7 +1,12 @@
+/.*
+!/.github
+!/.gitignore
 /.idea
 /local/dev-testing
 /local/keys.json
+/composer.phar
 /composer.lock
+*.cache
 /test/static/*/*.cache
 /test/static/*/*.json
 /test/static/*/*.pem
