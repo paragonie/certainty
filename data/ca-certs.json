@@ -1,5 +1,21 @@
 [
     {
+        "chronicle": "DSbFA11sJu3fbMwqjFDVrXVALwzkgzKAjZZGWm_imnM=",
+        "date": "2026-12-03",
+        "file": "cacert-2026-12-03.pem",
+        "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
+        "signature": "b14cf76eca729ce98b6b9d4da679f464d9dc1391656a43e16fdbb0cbf311fa3e71147e266d5a963b732f6eeff239d3b580f03e9fbcaeb071a99613712dae6702",
+        "trust-channel": "Mozilla"
+    },
+    {
+        "chronicle": "gkUz_WomyI5CbY_46MjRvO6up5pbgUgEgx0dN5cvw8I=",
+        "date": "2026-11-05",
+        "file": "cacert-2026-11-05.pem",
+        "sha256": "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285",
+        "signature": "9fdf5d71978d5e314356889fa45ddb823620f7b6f2a43566d7479c49db885059574ea9856994dd87481908307f54142121263a48e345ea746c2419e186e5b700",
+        "trust-channel": "Mozilla"
+    },
+    {
         "chronicle": "skdkWOhzZqiNE8wO96Q6FxMSra14iDVR7_i5arvRzCM=",
         "date": "2026-10-20",
         "file": "cacert-2026-10-20.pem",
