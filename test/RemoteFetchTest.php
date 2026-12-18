@@ -4,104 +4,72 @@ namespace ParagonIE\Certainty\Tests;
 use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\Psr7\Response;
-use ParagonIE\Certainty\Composer;
-use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\RemoteFetch;
-use PHPUnit\Framework\TestCase;
 
-/**
- * Class RemoteFetchTest
- * @package ParagonIE\Certainty\Tests
- */
-class RemoteFetchTest extends TestCase
+class RemoteFetchTest extends TemporaryDirectoryTestCase
 {
-    /** @var string */
-    protected $dir;
+    private array $rows;
 
-    protected $ranOnce = false;
-
-    /**
-     * @before
-     */
-    public function before()
+    protected function setUp(): void
     {
-        $this->ranOnce = true;
-        $this->dir = __DIR__ . '/static/data-remote';
-        if (!\is_dir($this->dir)) {
-            \mkdir($this->dir);
+        parent::setUp();
+        $rows = json_decode(file_get_contents(__DIR__ . '/../data/ca-certs.json'), true, flags: JSON_THROW_ON_ERROR);
+        $this->rows = array_slice($rows, 0, 3);
+        foreach ($this->rows as $i => $row) {
+            $this->rows[$i]['custom'] = ChronicleTestValidator::class;
         }
+        ChronicleTestValidator::$checks = [];
     }
 
-    /**
-     * @after
-     */
-    public function after()
+    private function pem(array $row): string
     {
-        if (file_exists($this->dir . '/ca-certs.json')) {
-            \unlink($this->dir . '/ca-certs.json');
-        }
-        foreach (['ca-certs.cache', 'ca-certs-chronicle.cache'] as $cache) {
-            if (file_exists($this->dir . '/' . $cache)) {
-                \unlink($this->dir . '/' . $cache);
-            }
-        }
-        foreach(\glob($this->dir . '/*.pem') as $f) {
-            $real = \realpath($f);
-            if (\strpos($real, $this->dir) === 0) {
-                \unlink($f);
-            }
-        }
+        $contents = file_get_contents(__DIR__ . '/../data/' . $row['file']);
+        return str_replace("\r\n", "\n", $contents);
     }
 
-    /**
-     * @covers \ParagonIE\Certainty\RemoteFetch
-     * @throws CertaintyException
-     * @throws \SodiumException
-     */
-    public function testRemoteFetch()
+    public function testRemoteFetch(): void
     {
-        if (!$this->ranOnce) {
-            $this->before();
-        }
-        $this->assertFalse(\file_exists($this->dir . '/ca-certs.json'));
-        $fetch = new RemoteFetch($this->dir);
-        Composer::dos2unixAll($this->dir);
-        $fetch->getLatestBundle();
-        $this->assertTrue(\file_exists($this->dir . '/ca-certs.json'));
+        [$newest, $older] = $this->rows;
+        $manifest = json_encode([$newest, $older], JSON_THROW_ON_ERROR);
+        $handler = new MockHandler([
+            new Response(200, [], $manifest),
+            new Response(200, [], $this->pem($newest)),
+            new Response(200, [], $this->pem($older)),
+            // After expiry, only the manifest needs downloading again.
+            new Response(200, [], $manifest),
+        ]);
+        $fetch = new RemoteFetch($this->dir, http: new Client(['handler' => $handler]));
+        $this->assertFileDoesNotExist($this->dir . '/ca-certs.json');
+        $this->assertSame($newest['sha256'], $fetch->getLatestBundle()->getSha256Sum());
+        $this->assertFileExists($this->dir . '/ca-certs.json');
+        $this->assertFalse($fetch->cacheExpired());
 
-        // Force a cache expiration
-        \file_put_contents(
+        file_put_contents(
             $this->dir . '/ca-certs.cache',
-            (new \DateTime())
-                ->sub(new \DateInterval('PT06H'))
-                ->format(\DateTime::ATOM)
+            (new \DateTime('-6 hours'))->format(\DateTime::ATOM)
         );
         $fetch->setCacheTimeout(new \DateInterval('PT01M'));
         $this->assertTrue($fetch->cacheExpired());
 
-
         $latest = $fetch->getLatestBundle();
+        $this->assertCount(0, $handler);
         file_put_contents($latest->getFilePath(), ' corrupt', FILE_APPEND);
-        (new RemoteFetch($this->dir))->getLatestBundle();
+        $fallback = (new RemoteFetch($this->dir))->getLatestBundle();
+        $this->assertSame($older['sha256'], $fallback->getSha256Sum());
+        $this->assertSame([$newest['chronicle'], $older['chronicle']], ChronicleTestValidator::$checks);
 
-        $cacerts = json_decode(file_get_contents($this->dir . '/ca-certs.json'), true);
-        $this->assertTrue(!empty($cacerts[0]['bad-bundle']));
+        $data = json_decode(file_get_contents($this->dir . '/ca-certs.json'), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertStringContainsString('SHA256 mismatch', $data[0]['bad-bundle']);
     }
 
-    public function testLatest()
+    public function testLatest(): void
     {
-        if (!$this->ranOnce) {
-            $this->before();
-        }
-        $dir = dirname(__DIR__) . '/data';
-        $rows = json_decode(file_get_contents($dir . '/ca-certs.json'), true, flags: JSON_THROW_ON_ERROR);
-        [$unlisted, $latest, $older] = $rows;
+        [$unlisted, $latest, $older] = $this->rows;
 
         // A cached remote manifest can lag the PEM files already on disk.
         foreach ([$unlisted, $latest, $older] as $row) {
-            copy($dir . '/' . $row['file'], $this->dir . '/' . $row['file']);
+            file_put_contents($this->dir . '/' . $row['file'], $this->pem($row));
         }
-        Composer::dos2unixAll($this->dir);
         $http = new Client(['handler' => new MockHandler([
             new Response(200, [], json_encode([$older, $latest], JSON_THROW_ON_ERROR))
         ])]);

@@ -1,46 +1,19 @@
 <?php
 namespace ParagonIE\Certainty\Tests;
 
-use ParagonIE\Certainty\Composer;
 use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\Exception\CryptoException;
 use ParagonIE\ConstantTime\Hex;
 use ParagonIE\Certainty\Fetch;
 use ParagonIE\Certainty\LocalCACertBuilder;
-use PHPUnit\Framework\TestCase;
 
 
 /**
  * Class CustomCASupportTest
  * @package ParagonIE\Certainty\Tests
  */
-class CustomCASupportTest extends TestCase
+class CustomCASupportTest extends TemporaryDirectoryTestCase
 {
-    /**
-     * @var string
-     */
-    protected $defaultDir;
-
-    /**
-     * @before
-     */
-    public function before()
-    {
-        $this->defaultDir = dirname(__DIR__) . '/data';
-        if (!\is_dir($this->defaultDir)) {
-            \mkdir($this->defaultDir);
-        }
-    }
-
-    /**
-     * @afterClass
-     */
-    public function after()
-    {
-        \unlink(__DIR__ . '/static/combined.pem');
-        \unlink(__DIR__ . '/static/ca-certs.json');
-    }
-
     /**
      * @covers \ParagonIE\Certainty\Tests\CustomValidator
      *
@@ -57,18 +30,18 @@ class CustomCASupportTest extends TestCase
         $validator = new CustomValidator();
         $validator::setPublicKey(Hex::encode($publicKey));
 
-        $latest = (new Fetch($this->defaultDir))->getLatestBundle();
+        $latest = (new Fetch(dirname(__DIR__) . '/data'))->getLatestBundle();
         LocalCACertBuilder::fromBundle($latest)
             ->setCustomValidator(CustomValidator::class)
-            ->setOutputPemFile(__DIR__ . '/static/combined.pem')
-            ->setOutputJsonFile(__DIR__ . '/static/ca-certs.json')
+            ->setOutputPemFile($this->dir . '/combined.pem')
+            ->setOutputJsonFile($this->dir . '/ca-certs.json')
             ->setSigningKey($secretKey)
             ->appendCACertFile(__DIR__ . '/static/repeat-globalsign.pem')
             ->save();
 
-        $customLatest = (new Fetch(__DIR__ . '/static'))->getLatestBundle();
+        $customLatest = (new Fetch($this->dir))->getLatestBundle();
         $this->assertSame(
-            \hash_file('sha256', __DIR__ . '/static/combined.pem'),
+            \hash_file('sha256', $this->dir . '/combined.pem'),
             $customLatest->getSha256Sum()
         );
         $this->assertTrue(file_exists($customLatest->getFilePath()), 'File does not exist');

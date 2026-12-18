@@ -2,6 +2,7 @@
 namespace ParagonIE\Certainty;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\GuzzleException;
 use ParagonIE\Certainty\Exception\CertaintyException;
 use SodiumException;
 
@@ -23,6 +24,7 @@ class Certainty
      *
      * @return Client
      * @throws SodiumException
+     * @throws GuzzleException
      */
     public static function getGuzzleClient(
         ?Fetch $fetch = null,
@@ -31,9 +33,12 @@ class Certainty
         $options = ['verify' => true];
         if (!\is_null($fetch)) {
             try {
-                $options['verify'] = $fetch->getLatestBundle()->getFilePath();
-            } catch (CertaintyException $ex) {
-                // Fail closed just for usability. We're verifying anyway.
+                // Chronicle uses this client too. Verify the signature locally to avoid a recursive lookup.
+                $options['verify'] = $fetch
+                    ->getLatestBundle(true, false)
+                    ->getFilePath();
+            } catch (CertaintyException) {
+                // Keep Guzzle's default CA verification when no signed bundle is available.
             }
         }
 
