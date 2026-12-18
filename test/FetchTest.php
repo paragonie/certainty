@@ -3,13 +3,12 @@ namespace ParagonIE\Certainty\Tests;
 
 use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\Fetch;
-use PHPUnit\Framework\TestCase;
 
 /**
  * Class FetchTest
  * @package ParagonIE\Certainty\Tests
  */
-class FetchTest extends TestCase
+class FetchTest extends TemporaryDirectoryTestCase
 {
     /**
      * @var string
@@ -19,11 +18,9 @@ class FetchTest extends TestCase
     /** @var string */
     protected $root;
 
-    /**
-     * @before
-     */
-    public function before()
+    protected function setUp(): void
     {
+        parent::setUp();
         $this->defaultDir = dirname(__DIR__) . '/data';
         if (!\is_dir($this->defaultDir)) {
             \mkdir($this->defaultDir);
@@ -64,8 +61,12 @@ class FetchTest extends TestCase
      */
     public function testInvalid()
     {
+        // Rejection writes a bad-bundle marker into the manifest.
+        foreach (['ca-certs.json', 'cacert-2017-09-20.pem'] as $file) {
+            copy($this->root . 'data-invalid/' . $file, $this->dir . '/' . $file);
+        }
         try {
-            (new Fetch($this->root . 'data-invalid'))->getLatestBundle();
+            (new Fetch($this->dir))->getLatestBundle();
             $this->fail('Expected an exception.');
         } catch (\Exception $ex) {
             $this->assertSame(

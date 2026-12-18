@@ -5,36 +5,27 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\Psr7\Response;
 use ParagonIE\Certainty\Bundle;
+use ParagonIE\Certainty\Certainty;
 use ParagonIE\Certainty\Exception\BundleException;
+use ParagonIE\Certainty\Fetch;
 use ParagonIE\Certainty\LocalCACertBuilder;
 use ParagonIE\Certainty\RemoteFetch;
 use ParagonIE\Certainty\Validator;
 use ParagonIE\ConstantTime\Base64UrlSafe;
-use PHPUnit\Framework\TestCase;
 
-class ChronicleTest extends TestCase
+class ChronicleTest extends TemporaryDirectoryTestCase
 {
-    private string $dir;
     private array $rows;
 
     protected function setUp(): void
     {
-        $this->dir = sys_get_temp_dir() . '/certainty-' . bin2hex(random_bytes(8));
-        mkdir($this->dir);
+        parent::setUp();
         $rows = json_decode(file_get_contents(__DIR__ . '/../data/ca-certs.json'), true);
         $this->rows = array_slice($rows, 0, 2);
         foreach ($this->rows as $i => $row) {
             $this->rows[$i]['custom'] = ChronicleTestValidator::class;
         }
         ChronicleTestValidator::$checks = [];
-    }
-
-    protected function tearDown(): void
-    {
-        foreach (glob($this->dir . '/*') as $file) {
-            unlink($file);
-        }
-        rmdir($this->dir);
     }
 
     private function fetch(array $rows = []): RemoteFetch
@@ -119,6 +110,54 @@ class ChronicleTest extends TestCase
         $this->assertSame([], ChronicleTestValidator::$checks);
     }
 
+    public function testMalformedSignatureFallsBackBeforeChronicle(): void
+    {
+        [$latest, $older] = $this->rows;
+        $latest['signature'] = '00';
+        $fetch = $this->fetch([$older, $latest]);
+
+        $this->assertSame($older['sha256'], $fetch->getLatestBundle()->getSha256Sum());
+        $this->assertSame([$older['chronicle']], ChronicleTestValidator::$checks);
+        $data = json_decode(file_get_contents($this->dir . '/ca-certs.json'), true);
+        $this->assertArrayNotHasKey('bad-bundle', $data[0]);
+        $this->assertStringContainsString('Ed25519', $data[1]['bad-bundle']);
+        $this->assertSame($older['sha256'], $this->fetch()->getLatestBundle()->getSha256Sum());
+    }
+
+    public function testNonStringSignatureDoesNotBlockFallback(): void
+    {
+        [$latest, $older] = $this->rows;
+        $latest['signature'] = [];
+        $fetch = $this->fetch([$latest, $older]);
+        $this->assertSame($older['sha256'], $fetch->getLatestBundle()->getSha256Sum());
+        $this->assertSame([$older['chronicle']], ChronicleTestValidator::$checks);
+    }
+
+    public function testTlsBootstrapChecksSignaturesBeforeFirstSelection(): void
+    {
+        [$latest, $older] = $this->rows;
+        unset($latest['custom'], $older['custom']);
+        $latest['signature'] = '00';
+        // Listing downloads both files without validating either one.
+        $this->assertCount(2, $this->fetch([$latest, $older])->getAllBundles());
+
+        $fetch = new RemoteFetch($this->dir);
+        $http = (new \ReflectionProperty(RemoteFetch::class, 'http'))->getValue($fetch);
+        $this->assertSame($this->dir . '/' . $older['file'], $http->getConfig('verify'));
+        $this->assertFileDoesNotExist($this->dir . '/ca-certs-chronicle.cache');
+    }
+
+    public function testTlsBootstrapUsesSystemTrustWhenNoSignatureVerifies(): void
+    {
+        $row = $this->rows[0];
+        $row['signature'] = $this->rows[1]['signature'];
+        $this->fetch([$row])->getAllBundles();
+
+        $http = Certainty::getGuzzleClient(new Fetch($this->dir));
+        $this->assertTrue($http->getConfig('verify'));
+        $this->assertSame([], ChronicleTestValidator::$checks);
+    }
+
     public function testOnlySuppliedValidatorsOverrideFetchSettings(): void
     {
         $bundle = new Bundle();
@@ -188,17 +227,5 @@ class ChronicleTest extends TestCase
         file_put_contents($this->dir . '/ca-certs.json', json_encode([$row]));
         $this->assertRejected($this->fetch());
         $this->assertCount(2, ChronicleTestValidator::$checks);
-    }
-}
-
-// Keep the real SHA-256 and Ed25519 checks. Only the Chronicle lookup is offline.
-class ChronicleTestValidator extends Validator
-{
-    public static array $checks = [];
-
-    public function checkChronicleHash(Bundle $bundle): bool
-    {
-        self::$checks[] = $bundle->getChronicleHash();
-        return $bundle->getChronicleHash() !== 'missing';
     }
 }

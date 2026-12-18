@@ -88,8 +88,12 @@ guaranteeing that you have the latest CACert bundle.
 
 ### Changing the Path or URL
 
-By default, Certainty's `RemoteFetch` feature pulls from Github and uses the most recent CA-Cert
-bundled with the source code to ensure Github is actually Github.
+By default, `RemoteFetch` downloads bundles from GitHub. If the local manifest is missing, it uses
+the data directory shipped with Certainty to set up the connection.
+
+For TLS connections to GitHub and Chronicle, Certainty uses the newest local bundle that passes
+both the SHA-256 and Ed25519 signature checks. If none pass, Guzzle keeps its default CA verification
+enabled. This step skips the Chronicle lookup because the lookup itself needs a TLS connection.
 
 You can change the URL or local save directory either by passing string arguments to the constructor,
 like so:

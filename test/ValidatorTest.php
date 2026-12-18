@@ -6,6 +6,7 @@ use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\RemoteFetch;
 use ParagonIE\Certainty\Validator;
 use PHPUnit\Framework\TestCase;
+use SodiumException;
 
 /**
  * Class ValidatorTest
@@ -82,7 +83,7 @@ class ValidatorTest extends TestCase
 
     /**
      * @throws CertaintyException
-     * @throws \SodiumException
+     * @throws SodiumException
      */
     public function testChronicle()
     {
@@ -106,8 +107,25 @@ class ValidatorTest extends TestCase
     }
 
     /**
+     * @throws SodiumException
+     */
+    public function testMalformedEd25519Signatures(): void
+    {
+        foreach ([
+            '',
+            '00',
+            str_repeat('a', 127),
+            str_repeat('ab', 65),
+            str_repeat('z', 128)
+        ] as $signature) {
+            $bundle = new Bundle($this->bundle->getFilePath(), signature: $signature);
+            $this->assertFalse($this->validator->checkEd25519Signature($bundle));
+        }
+    }
+
+    /**
      * @covers Validator::checkEd25519Signature()
-     * @throws \SodiumException
+     * @throws SodiumException
      */
     public function testEd25519()
     {

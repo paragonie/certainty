@@ -13,8 +13,10 @@ use ParagonIE\Certainty\Exception\InvalidResponseException;
 use ParagonIE\Certainty\Exception\RemoteException;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use ParagonIE\ConstantTime\Hex;
+use ParagonIE_Sodium_Compat;
 use ParagonIE_Sodium_Core_Util as SodiumUtil;
 use SodiumException;
+use function strlen;
 
 /**
  * Class Validator
@@ -95,10 +97,14 @@ class Validator
      * @param Bundle $bundle  Which bundle to validate
      * @param bool $backupKey Use the backup key? (Only if the primary is compromised.)
      * @return bool
-     * @throws SodiumException
      */
     public function checkEd25519Signature(Bundle $bundle, bool $backupKey = false): bool
     {
+        // Hex::decode() can pad odd-length inputs.
+        if (strlen($bundle->getSignature()) !== 2 * ParagonIE_Sodium_Compat::CRYPTO_SIGN_BYTES) {
+            return false;
+        }
+
         /** @var string $publicKey */
         if ($backupKey) {
             $publicKey = Hex::decode((string) static::BACKUP_SIGNING_PUBKEY);
@@ -107,21 +113,14 @@ class Validator
         }
 
         try {
-            return \ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
+            return ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
                 $bundle->getSignature(true),
                 $bundle->getFileContents(),
                 $publicKey
             );
-        } catch (CertaintyException $ex) {
+        } catch (CertaintyException | \RangeException | SodiumException) {
             return false;
         }
-        /*
-        return \ParagonIE_Sodium_File::verify(
-            $bundle->getSignature(true),
-            $bundle->getFilePath(),
-            $publicKey
-        );
-        */
     }
 
     /**
@@ -180,7 +179,7 @@ class Validator
         foreach ($sigHeaders as $header) {
             // Don't catch exceptions here:
             $signature = Base64UrlSafe::decode($header);
-            $sigValid = $sigValid || \ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
+            $sigValid = $sigValid || ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
                 (string) $signature,
                 (string) $body,
                 (string) $publicKey
@@ -265,7 +264,7 @@ class Validator
         // Let's validate the signature.
         /** @var string $signature */
         $signature = (string) Base64UrlSafe::decode($result['signature']);
-        if (!\ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
+        if (!ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
             $signature,
             $result['contents'],
             Hex::decode($publicKey)

@@ -12,6 +12,7 @@ use ParagonIE\Certainty\Exception\{
 use GuzzleHttp\Exception\GuzzleException;
 use SodiumException;
 use function extension_loaded, file_put_contents, preg_replace, uksort, unlink;
+use function is_string;
 
 /**
  * Class Fetch
@@ -231,7 +232,7 @@ class Fetch
             throw new FilesystemException('ca-certs.json is not readable.');
         }
         $contents = \file_get_contents($this->dataDirectory . '/ca-certs.json');
-        if (!\is_string($contents)) {
+        if (!is_string($contents)) {
             throw new FilesystemException('ca-certs.json could not be read.');
         }
         /** @var array|bool $data */
@@ -262,6 +263,10 @@ class Fetch
         foreach ($data as $index => $row) {
             if (!isset($row['date'], $row['file'], $row['sha256'], $row['signature'], $row['trust-channel'])) {
                 // The necessary keys are not defined.
+                continue;
+            }
+            if (!is_string($row['signature'])) {
+                // Skip incomplete rows before constructing the bundle.
                 continue;
             }
             if (!file_exists($this->dataDirectory . '/' . $row['file'])) {
