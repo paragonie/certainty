@@ -1,4 +1,7 @@
 * text=auto
+/data/*.json -text
+/data/*.json.sig -text
+/data/*.pem -text
 
 
 /.github        export-ignore

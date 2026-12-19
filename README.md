@@ -50,10 +50,19 @@ source projects do this.
 
 ## Installing Certainty
 
+Certainty requires PHP 8.3 or later.
+
 From Composer:
 
 ```bash
 composer require paragonie/certainty:^3
+```
+
+`paragonie/pqcrypto_compat` is a required dev-dependency for publishers (enforces the use of seeds rather than expanded
+keys). To exclude this:
+
+```bash
+composer require --no-dev paragonie/certainty:^3
 ```
 
 Certainty will keep certificates up to date via `RemoteFetch`, so you don't need to update
@@ -78,10 +87,14 @@ See [the documentation](docs/README.md).
 
 ## What Certainty Does
 
-Certainty includes recent `cacert.pem` bundles and records each file's SHA-256 checksum
-and Ed25519 signature in `data/ca-certs.json`. When you request the latest bundle,
-Certainty checks candidates from newest to oldest and returns the first one that
-passes the configured checks.
+Certainty includes recent `cacert.pem` bundles and records each file's SHA-256 checksum and Ed25519 signature in
+`data/ca-certs.json`. New rows can include an additional ML-DSA-44 signature over the PEM. The default channel requires
+a detached ML-DSA-44 signature over the entire manifest.
+
+[RemoteFetch](docs/features/RemoteFetch.md) verifies downloaded bundles before replacing the local manifest. It uses the
+release time in each signed PEM to prevent fallback below a previously accepted release.
+Both fetchers persist this minimum. Configure a [protected state directory](docs/features/RemoteFetch.md#rollback-protection)
+when another party can modify the bundle directory.
 
 The cacert.pem files contained within are [reproducible from Mozilla's bundle](https://curl.haxx.se/docs/mk-ca-bundle.html).
 

@@ -10,23 +10,30 @@ use ParagonIE\Certainty\Exception\{
     RemoteException
 };
 use GuzzleHttp\Exception\GuzzleException;
+use Random\RandomException;
 use SodiumException;
-use function extension_loaded, file_put_contents, preg_replace, uksort, unlink;
-use function is_string;
+use TypeError;
+use function file_get_contents, file_put_contents, hash, is_readable, is_string, serialize, uksort, unlink;
 
 /**
  * Class Fetch
+ * @api
+ * @psalm-type ManifestRow = array{
+ *     date: string, file: string, sha256: string, signature: string,
+ *     'trust-channel': string, chronicle?: string|null, mldsa44?: string, 'bad-bundle'?: mixed, ...
+ * }
  * @package ParagonIE\Certainty
  */
 class Fetch
 {
-    const bool CHECK_SIGNATURE_BY_DEFAULT = false;
+    const bool CHECK_SIGNATURE_BY_DEFAULT = true;
     const bool CHECK_CHRONICLE_BY_DEFAULT = false;
 
     /**
      * @var string $dataDirectory
      */
     protected string $dataDirectory = '';
+    protected readonly string $stateDirectory;
 
     /**
      * @var string $trustChannel
@@ -45,34 +52,36 @@ class Fetch
 
     protected int $connectTimeout = Certainty::DEFAULT_CONNECT_TIMEOUT;
 
-    /**
-     * List of bundles that have just been downloaded (e.g. RemoteFetch)
-     * @var array<int, string> $unverified
-     */
-    protected array $unverified = [];
+    /** @var class-string<Validator>|'' */
+    protected string $validatorClass = '';
 
     /**
      * Fetch constructor.
      *
      * You almost certainly want to use RemoteFetch instead.
      *
-     * @param string $dataDir Where the certificates and configuration lives
+     * @param string $dataDir Where the certificates and configuration live
+     * @param string|null $stateDirectory Trusted persistent directory for release and cache files
      *
      * @throws CertaintyException
      */
-    public function __construct(string $dataDir)
+    public function __construct(string $dataDir, ?string $stateDirectory = null)
     {
-        if (!\is_readable($dataDir)) {
+        if (!is_readable($dataDir)) {
             throw new FilesystemException('Directory is not readable: ' . $dataDir);
         }
+        $state = realpath($stateDirectory ?? $dataDir);
+        if ($state === false || !is_dir($state) || !is_readable($state)) {
+            throw new FilesystemException('Invalid CA state directory.');
+        }
         $this->dataDirectory = $dataDir;
+        $this->stateDirectory = $state;
     }
 
     /**
-     * Get the latest bundle. Checks the SHA256 hash of the file versus what
-     * is expected. Optionally checks the Ed25519 signature.
+     * Return a verified bundle and remember its authenticated release time.
      *
-     * @param bool|null $checkEd25519Signature Enforce Ed25519 signatures?
+     * @param bool|null $checkEd25519Signature Retained for compatibility. Signatures are mandatory.
      * @param bool|null $checkChronicle        Require cert bundles be stored
      *                                         inside a Chronicle instance?
      * @return Bundle
@@ -83,47 +92,69 @@ class Fetch
      * @throws FilesystemException
      * @throws GuzzleException
      * @throws RemoteException
-     * @throws SodiumException
      */
     public function getLatestBundle(?bool $checkEd25519Signature = null, ?bool $checkChronicle = null): Bundle
     {
-        $sodiumCompatIsntSlow = $this->sodiumCompatIsntSlow();
-        if (\is_null($checkEd25519Signature)) {
-            $checkEd25519Signature = (static::CHECK_SIGNATURE_BY_DEFAULT && $sodiumCompatIsntSlow);
-        }
-        $conditionalChronicle = \is_null($checkChronicle);
-        if ($conditionalChronicle) {
-            $checkChronicle = (static::CHECK_CHRONICLE_BY_DEFAULT && $sodiumCompatIsntSlow);
-        }
+        return $this->selectBundle($checkChronicle, true);
+    }
+
+    /**
+     * @internal Bootstrap TLS without recursively checking Chronicle or
+     * recording acceptance before the configured checks have succeeded.
+     *
+     * @throws BundleException
+     * @throws CertaintyException
+     * @throws EncodingException
+     * @throws FilesystemException
+     * @throws GuzzleException
+     * @throws RemoteException
+     */
+    public function getBundleForTls(): Bundle
+    {
+        return $this->selectBundle(false, false);
+    }
+
+    /**
+     * @throws BundleException
+     * @throws CertaintyException
+     * @throws EncodingException
+     * @throws FilesystemException
+     * @throws GuzzleException
+     * @throws RemoteException
+     */
+    private function selectBundle(?bool $checkChronicle, bool $record): Bundle
+    {
+        $conditionalChronicle = $checkChronicle === null;
+        $checkChronicle ??= static::CHECK_CHRONICLE_BY_DEFAULT;
 
         $bundlesAvailable = $this->listBundles('', $this->trustChannel);
         if (empty($bundlesAvailable)) {
             throw new BundleException('No bundles were found in the data directory.');
         }
-        foreach ($bundlesAvailable as $bundleIndex => $bundle) {
-            if ($bundle->hasCustom()) {
-                $validator = $bundle->getValidator();
-            } else {
-                $validator = new Validator(
-                    $this->chronicleUrl,
-                    $this->chroniclePublicKey,
-                    $this->connectTimeout
-                );
-            }
-
-            if (!$validator::checkSha256Sum($bundle)) {
-                $this->markBundleAsBad($bundleIndex, 'SHA256 mismatch');
+        $minimum = $this->minimumRelease();
+        foreach ($bundlesAvailable as $bundle) {
+            $validator = $bundle->hasCustom() ? $bundle->getValidator() : $this->validator();
+            if (!$this->verifyBundle($bundle, $validator)) {
                 continue;
             }
-            if ($checkEd25519Signature && !$validator->checkEd25519Signature($bundle)) {
-                $this->markBundleAsBad($bundleIndex, 'Ed25519 signature mismatch');
-                continue;
+            $release = $bundle->getReleaseTimestamp();
+            if ($release < $minimum) {
+                throw new BundleException('Refusing to roll back the CA bundle.');
             }
             if ($checkChronicle && !$this->checkChronicle($bundle, $validator, $conditionalChronicle)) {
-                if ($conditionalChronicle) {
-                    $this->markBundleAsBad($bundleIndex, 'Chronicle');
-                }
                 continue;
+            }
+            if ($record && $release > $minimum) {
+                // Recheck under the same lock as RemoteFetch. A newer release
+                // may have been accepted while validation was in progress.
+                $lock = $this->lockUpdates();
+                try {
+                    $this->recordRelease($release);
+                } finally {
+                    fclose($lock);
+                }
+            } elseif ($release < $this->minimumRelease()) {
+                throw new BundleException('Refusing to roll back the CA bundle.');
             }
             return $bundle;
         }
@@ -135,36 +166,31 @@ class Fetch
      * @throws EncodingException
      * @throws GuzzleException
      */
-    private function checkChronicle(Bundle $bundle, Validator $validator, bool $conditional): bool
+    protected function checkChronicle(Bundle $bundle, Validator $validator, bool $conditional): bool
     {
         if (!static::CHECK_CHRONICLE_BY_DEFAULT) {
             return $validator->checkChronicleHash($bundle);
         }
 
-        $cache = $this->dataDirectory . '/ca-certs-chronicle.cache';
-        $key = \hash('sha256', \serialize([
+        $cache = $this->stateDirectory . '/ca-certs-chronicle.cache';
+        $key = hash('sha256', serialize([
             $bundle->getSha256Sum(),
             $bundle->getChronicleHash(),
             $validator::class,
             $this->chronicleUrl ?: $validator::CHRONICLE_URL,
             $this->chroniclePublicKey ?: $validator::CHRONICLE_PUBKEY,
         ]));
-        $index = \array_search($bundle->getFilePath(), $this->unverified, true);
-        if ($conditional && $index === false && \is_readable($cache) && \file_get_contents($cache) === $key) {
+        if ($conditional && is_readable($cache) && hash_equals($key, (string) file_get_contents($cache))) {
             return true;
         }
 
         if (!$validator->checkChronicleHash($bundle)) {
-            if (\is_readable($cache) && \file_get_contents($cache) === $key) {
+            if (is_readable($cache) && hash_equals($key, (string) file_get_contents($cache))) {
                 unlink($cache);
             }
             return false;
         }
-        $result = file_put_contents($cache, $key, LOCK_EX);
-        if ($index !== false) {
-            unset($this->unverified[$index]);
-        }
-        return $result !== false;
+        return file_put_contents($cache, $key, LOCK_EX) !== false;
     }
 
     /**
@@ -172,8 +198,8 @@ class Fetch
      *
      * No validation is performed automatically.
      *
-     * @param class-string $customValidator Fully-qualified class name for Validator
-     * @return array<int, Bundle>
+     * @param class-string<Validator>|'' $customValidator Fully-qualified class name for Validator
+     * @return list<Bundle>
      *
      * @throws CertaintyException
      */
@@ -190,7 +216,7 @@ class Fetch
     /**
      * @param string $url
      * @param string $publicKey
-     * @return self
+     * @return static
      */
     public function setChronicle(string $url, string $publicKey): static
     {
@@ -200,44 +226,33 @@ class Fetch
     }
 
     /**
-     * @param int $index
-     * @param string $reason
-     * @return void
+     * @return list<mixed>
      * @throws EncodingException
+     * @throws Exception\CryptoException
      * @throws FilesystemException
      */
-    protected function markBundleAsBad(int $index = 0, string $reason = ''): void
-    {
-        /** @var array<int, array<string, string>> $data */
-        $data = $this->loadCaCertsFile();
-        $now = (new \DateTime())->format(\DateTime::ATOM);
-        $data[$index]['bad-bundle'] = 'Marked bad on ' . $now . ' for reason: ' . $reason;
-        file_put_contents(
-            $this->dataDirectory . '/ca-certs.json',
-            json_encode($data, JSON_PRETTY_PRINT)
-        );
-    }
-
-    /**
-     * @return array
-     * @throws EncodingException
-     * @throws FilesystemException
-     */
-    protected function loadCaCertsFile(): array
+    protected function loadCaCertsFile(bool $verifyManifest = true): array
     {
         if (!\file_exists($this->dataDirectory . '/ca-certs.json')) {
             throw new FilesystemException('ca-certs.json not found in data directory.');
         }
-        if (!\is_readable($this->dataDirectory . '/ca-certs.json')) {
+        if (!is_readable($this->dataDirectory . '/ca-certs.json')) {
             throw new FilesystemException('ca-certs.json is not readable.');
         }
-        $contents = \file_get_contents($this->dataDirectory . '/ca-certs.json');
+        $contents = file_get_contents($this->dataDirectory . '/ca-certs.json');
         if (!is_string($contents)) {
             throw new FilesystemException('ca-certs.json could not be read.');
         }
+        $key = $this->manifestPublicKey();
+        if ($verifyManifest && $key !== '') {
+            $path = $this->dataDirectory . '/' . MLDSA44::manifestFilename($contents);
+            if (!$this->containedFile($path) || !MLDSA44::verifyManifest($contents, (string) file_get_contents($path), $key)) {
+                throw new Exception\CryptoException('Missing or invalid ML-DSA-44 manifest signature.');
+            }
+        }
         /** @var array|bool $data */
         $data = \json_decode($contents, true);
-        if (!\is_array($data)) {
+        if (!\is_array($data) || !array_is_list($data)) {
             throw new EncodingException('ca-certs.json is not a valid JSON file.');
         }
         return (array) $data;
@@ -256,59 +271,190 @@ class Fetch
         string $customValidator = '',
         string $trustChannel = Certainty::TRUST_DEFAULT
     ): array {
-        $data = $this->loadCaCertsFile();
-        $bundles = [];
-        $dates = [];
-        /** @var array<string, string> $row */
-        foreach ($data as $index => $row) {
-            if (!isset($row['date'], $row['file'], $row['sha256'], $row['signature'], $row['trust-channel'])) {
-                // The necessary keys are not defined.
-                continue;
-            }
-            if (!is_string($row['signature'])) {
-                // Skip incomplete rows before constructing the bundle.
-                continue;
-            }
-            if (!file_exists($this->dataDirectory . '/' . $row['file'])) {
-                // Skip nonexistent files
-                continue;
-            }
-            if (!empty($row['bad-bundle'])) {
-                // Bundle marked as "bad"
-                continue;
-            }
-            if ($row['trust-channel'] !== $trustChannel) {
-                // Only include these.
-                continue;
-            }
-            $dates[$index] = preg_replace('/[^0-9]/', '', $row['date']);
-            $bundles[$index] = new Bundle(
-                $this->dataDirectory . '/' . $row['file'],
-                $row['sha256'],
-                $row['signature'],
-                !empty($row['custom']) ? $row['custom'] : $customValidator,
-                $row['chronicle'] ?? '',
-                $trustChannel
-            );
-        }
-        // Keep the original manifest indexes for markBundleAsBad().
-        uksort($bundles, static fn ($a, $b) => $dates[$b] <=> $dates[$a] ?: $b <=> $a);
-        return $bundles;
+        return $this->bundlesFromRows($this->loadCaCertsFile(), $customValidator, $trustChannel);
     }
 
     /**
-     * @return bool
-     *
-     * @psalm-suppress RedundantCondition PHP_INT_SIZE is env-specific
+     * @param list<mixed> $data
+     * @return array<int, Bundle>
      */
-    protected function sodiumCompatIsntSlow(): bool
+    protected function bundlesFromRows(array $data, string $customValidator, string $trustChannel): array
     {
-        if (extension_loaded('sodium')) {
-            return true;
+        $bundles = [];
+        $dates = [];
+        foreach ($data as $index => $row) {
+            if (!$this->validRow($row, $trustChannel) || !empty($row['bad-bundle'])) {
+                continue;
+            }
+            $path = $this->dataDirectory . '/' . $row['file'];
+            if (!$this->containedFile($path)) {
+                continue;
+            }
+            $dates[$index] = $row['date'];
+            $bundles[$index] = $this->makeBundle($path, $row, $customValidator);
         }
-        if (extension_loaded('libsodium')) {
-            return true;
+        uksort($bundles, static fn ($a, $b) => $dates[$b] <=> $dates[$a] ?: $a <=> $b);
+        return $bundles;
+    }
+
+    /** @psalm-assert-if-true ManifestRow $row */
+    protected function validRow(mixed $row, string $channel): bool
+    {
+        if (!is_array($row) || ($row['trust-channel'] ?? null) !== $channel) {
+            return false;
         }
-        return PHP_INT_SIZE !== 4;
+        return is_string($row['date'] ?? null)
+            && preg_match('/\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/', $row['date'])
+            && is_string($row['file'] ?? null)
+            && preg_match('/\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.pem\z/', $row['file'])
+            && is_string($row['sha256'] ?? null)
+            && preg_match('/\A[0-9a-fA-F]{64}\z/', $row['sha256'])
+            && is_string($row['signature'] ?? null)
+            && (!array_key_exists('mldsa44', $row) || is_string($row['mldsa44']))
+            && (!isset($row['chronicle']) || (is_string($row['chronicle'])
+                && preg_match('/\A[A-Za-z0-9_-]*={0,2}\z/', $row['chronicle'])));
+    }
+
+    protected function containedFile(string $path): bool
+    {
+        $resolved = realpath($path);
+        return $resolved !== false && dirname($resolved) === realpath($this->dataDirectory)
+            && !is_link($path) && is_file($path) && is_readable($path);
+    }
+
+    /**
+     * @param string $path
+     * @param ManifestRow $row
+     * @param string $class
+     * @return Bundle
+     */
+    protected function makeBundle(string $path, array $row, string $class = ''): Bundle
+    {
+        return new Bundle(
+            $path,
+            $row['sha256'],
+            $row['signature'],
+            $class !== '' || $this->validatorClass !== '' ? $this->validator($class) : '',
+            $row['chronicle'] ?? '',
+            $row['trust-channel'],
+            $row['mldsa44'] ?? null
+        );
+    }
+
+    /**
+     * Only application code may choose a validator. Never autoload a class
+     * named by downloaded metadata, even when reading a cached manifest.
+     *
+     * @param class-string<Validator> $class
+     */
+    public function setValidatorClass(string $class): static
+    {
+        if (!is_a($class, Validator::class, true)) {
+            throw new TypeError('Invalid validator class');
+        }
+        $this->validatorClass = $class;
+        return $this;
+    }
+
+    protected function validator(string $class = ''): Validator
+    {
+        $class = $class ?: ($this->validatorClass ?: Validator::class);
+        if (!is_a($class, Validator::class, true)) {
+            throw new TypeError('Invalid validator class');
+        }
+        return new $class(
+            $this->chronicleUrl,
+            $this->chroniclePublicKey,
+            $this->connectTimeout,
+            $this->stateDirectory
+        );
+    }
+
+    protected function manifestPublicKey(): string
+    {
+        $class = $this->validatorClass ?: Validator::class;
+        return $class::getMLDSA44PublicKey();
+    }
+
+    /**
+     * @throws SodiumException
+     */
+    protected function verifyBundle(Bundle $bundle, Validator $validator): bool
+    {
+        return $validator::checkSha256Sum($bundle)
+            && $validator->checkEd25519Signature($bundle)
+            && ($bundle->getMLDSA44Signature() === null || $validator->checkMLDSA44Signature($bundle));
+    }
+
+    /**
+     * @return string
+     */
+    protected function releaseFile(): string
+    {
+        return $this->stateDirectory . '/ca-certs-release-' . hash('sha256', $this->trustChannel) . '.cache';
+    }
+
+    /**
+     * @throws FilesystemException
+     */
+    protected function minimumRelease(): int
+    {
+        $file = $this->releaseFile();
+        clearstatcache(true, $file);
+        if (!is_dir($this->stateDirectory) || !is_readable($this->stateDirectory) || is_link($file)) {
+            throw new FilesystemException('Cannot read trusted CA release state.');
+        }
+        if (!file_exists($file)) {
+            return 0;
+        }
+        $value = file_get_contents($file);
+        if (!is_string($value) || !preg_match('/\A[1-9][0-9]{9}\z/', $value)) {
+            throw new FilesystemException('Invalid local release timestamp.');
+        }
+        return (int) $value;
+    }
+
+    /**
+     * @return resource
+     * @throws FilesystemException
+     */
+    protected function lockUpdates()
+    {
+        $path = $this->stateDirectory . '/ca-certs-update.cache';
+        if (is_link($path) || !is_writable($this->stateDirectory)) {
+            throw new FilesystemException('Cannot write trusted CA release state.');
+        }
+        $lock = fopen($path, 'c');
+        if (!$lock) {
+            throw new FilesystemException('Cannot open the update lock.');
+        }
+        if (!flock($lock, LOCK_EX)) {
+            fclose($lock);
+            throw new FilesystemException('Cannot lock the CA release state.');
+        }
+        clearstatcache();
+        return $lock;
+    }
+
+    /**
+     * @throws BundleException
+     * @throws FilesystemException
+     * @throws RandomException
+     */
+    protected function recordRelease(int $release): void
+    {
+        $minimum = $this->minimumRelease();
+        if ($release < $minimum) {
+            throw new BundleException('Refusing to roll back the CA bundle.');
+        }
+        if ($release === $minimum) {
+            return;
+        }
+        $state = new StagedUpdate($this->stateDirectory);
+        try {
+            $state->install($state->write((string) $release), $this->releaseFile());
+        } finally {
+            $state->cleanup();
+        }
     }
 }

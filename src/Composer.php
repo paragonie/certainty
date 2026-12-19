@@ -6,6 +6,7 @@ use GuzzleHttp\Exception\ConnectException;
 
 /**
  * Class Composer
+ * @api
  * @package ParagonIE\Certainty
  */
 class Composer
@@ -21,7 +22,8 @@ class Composer
      */
     public static function postAutoloadDump(Event $event): void
     {
-        if (\getenv('TRAVIS')) {
+        $travis = \getenv('TRAVIS');
+        if ($travis !== false && $travis !== '' && $travis !== '0') {
             // GnuTLS error
             return;
         }
@@ -34,7 +36,6 @@ class Composer
         $maxAttempts = \getenv('GITHUB_ACTIONS') === 'true' ? 3 : 1;
         for ($attempt = 1; $attempt <= $maxAttempts; ++$attempt) {
             try {
-                $fetch->getLatestBundle(false, false);
                 self::dos2unixAll($dataDir);
                 $fetch->getLatestBundle();
                 break;
@@ -58,10 +59,22 @@ class Composer
      */
     public static function dos2unixAll(string $dataDir): void
     {
-        foreach (glob($dataDir . '/*.pem') as $pemFile) {
+        $files = glob($dataDir . '/*.pem');
+        if ($files === false) {
+            throw new Exception\FilesystemException('Could not list PEM files in ' . $dataDir);
+        }
+        foreach ($files as $pemFile) {
+            if (is_link($pemFile) || !is_file($pemFile)) {
+                continue;
+            }
             $contents = file_get_contents($pemFile);
+            if ($contents === false) {
+                throw new Exception\FilesystemException('Could not read ' . $pemFile);
+            }
             $fixed = str_replace("\r\n", "\n", $contents);
-            file_put_contents($pemFile, $fixed);
+            if ($contents !== $fixed && file_put_contents($pemFile, $fixed) !== strlen($fixed)) {
+                throw new Exception\FilesystemException('Could not normalize ' . $pemFile);
+            }
         }
     }
 }

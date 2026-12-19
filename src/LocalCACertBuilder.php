@@ -16,12 +16,16 @@ use ParagonIE\ConstantTime\{
     Binary,
     Hex
 };
+use ParagonIE\PQCrypto\Compat;
+use ParagonIE\PQCrypto\MLDSA44\SigningKey;
 use ParagonIE_Sodium_Compat;
+use SensitiveParameter;
 use SodiumException;
 use function array_pop, date, explode, hash;
 
 /**
  * Class LocalCACertBuilder
+ * @api
  * @package ParagonIE\Certainty
  */
 class LocalCACertBuilder extends Bundle
@@ -71,6 +75,16 @@ class LocalCACertBuilder extends Bundle
      */
     protected string $secretKey = '';
 
+    private ?SigningKey $mldsa44Key = null;
+
+    public function setMLDSA44SigningKey(
+        #[SensitiveParameter]
+        SigningKey $key
+    ): static {
+        $this->mldsa44Key = $key;
+        return $this;
+    }
+
     /**
      * @var string $trustChannel
      */
@@ -106,10 +120,7 @@ class LocalCACertBuilder extends Bundle
      */
     public function loadOriginal()
     {
-        $this->original = \file_get_contents($this->filePath);
-        if (!\is_string($this->original)) {
-            throw new FilesystemException('Could not read contents of CACert file provided.');
-        }
+        $this->original = $this->getFileContents();
         return $this;
     }
 
@@ -267,14 +278,16 @@ class LocalCACertBuilder extends Bundle
                 'No output file path for combined certificates specified.'
             );
         }
+        $released = time();
+        $contents = "## Certainty release: {$released} {$this->trustChannel}\n" . $this->contents;
         /** @var string $return */
-        $return = \file_put_contents($this->outputPem, $this->contents);
+        $return = \file_put_contents($this->outputPem, $contents);
         if (!\is_int($return)) {
             throw new FilesystemException('Could not save PEM file.');
         }
-        $sha256sum = hash('sha256', $this->contents);
+        $sha256sum = hash('sha256', $contents);
         $signature = ParagonIE_Sodium_Compat::crypto_sign_detached(
-            $this->contents,
+            $contents,
             $this->secretKey
         );
 
@@ -293,15 +306,16 @@ class LocalCACertBuilder extends Bundle
 
         // Put at the front of the array
         $entry = [
-            'date' => date('Y-m-d'),
+            'date' => gmdate('Y-m-d', $released),
             'file' => array_pop($pieces),
             'sha256' => $sha256sum,
             'signature' => Hex::encode($signature),
             'trust-channel' => $this->trustChannel
         ];
 
-        if ($this->hasCustom()) {
-            $entry['custom'] = $this->getValidator()::class;
+        if ($this->mldsa44Key !== null) {
+            $this->mldsa44 = base64_encode(Compat::mldsa44_sign($this->mldsa44Key, $contents)->bytes());
+            $entry['mldsa44'] = $this->mldsa44;
         }
 
         $chronicleHash = $this->commitToChronicle($sha256sum, $signature);
@@ -317,8 +331,19 @@ class LocalCACertBuilder extends Bundle
         $this->sha256sum = $sha256sum;
         $this->signature = $signature;
 
-        $return = \file_put_contents($this->outputJson, $jsonSave);
-        return \is_int($return);
+        $directory = dirname($this->outputJson);
+        $staged = new StagedUpdate($directory);
+        try {
+            $jsonPath = $staged->write($jsonSave);
+            if ($this->mldsa44Key !== null) {
+                $pem = MLDSA44::signManifest($jsonSave, $this->mldsa44Key);
+                $staged->install($staged->write($pem), $directory . '/' . MLDSA44::manifestFilename($jsonSave));
+            }
+            $staged->install($jsonPath, $this->outputJson);
+        } finally {
+            $staged->cleanup();
+        }
+        return true;
     }
 
     /**
@@ -355,20 +380,17 @@ class LocalCACertBuilder extends Bundle
      * Specify the fully qualified class name for your custom
      * Validator class.
      *
-     * @param string $string
+     * @param mixed $string
      * @return self
      * @throws \TypeError
-     *
-     * @psalm-suppress MixedMethodCall
      */
     public function setCustomValidator($string = '')
     {
-        if (\class_exists($string)) {
-            $newClass = new $string();
-            if (!($newClass instanceof Validator)) {
+        if ($string !== '') {
+            if (!is_string($string) || !is_a($string, Validator::class, true)) {
                 throw new \TypeError('Invalid validator class');
             }
-            $this->customValidator = $newClass;
+            $this->customValidator = new $string();
         }
         return $this;
     }

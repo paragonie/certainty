@@ -16,6 +16,13 @@ use SodiumException;
  */
 class CustomValidator extends Validator
 {
+    public static string $mlPublicKey = '';
+
+    public static function getMLDSA44PublicKey(): string
+    {
+        return self::$mlPublicKey;
+    }
+
     /**
      * @var string
      */

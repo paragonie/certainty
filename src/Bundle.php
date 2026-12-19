@@ -2,16 +2,20 @@
 declare(strict_types=1);
 namespace ParagonIE\Certainty;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\Exception\FilesystemException;
 use ParagonIE\ConstantTime\Hex;
 use TypeError;
+use function file_exists, file_get_contents, is_a, is_string, symlink, unlink;
 
 /**
  * Class Bundle
  *
  * Encapsulates a certificate bundle
  *
+ * @api
  * @package ParagonIE\Certainty
  */
 class Bundle
@@ -52,32 +56,39 @@ class Bundle
      * @param string $filePath              Path to the CACert bundle
      * @param string $sha256sum             Hex-encoded string
      * @param string $signature             Hex-encoded string
-     * @param class-string $customValidator Fully-Qualified Class Name
+     * @param class-string|Validator|'' $customValidator Fully-Qualified Class Name
      * @param string $chronicleHash         Chronicle Hash
      * @param string $trustChannel          Default trust channel for this bundle
+     * @param string|null $mldsa44 Base64 ML-DSA-44 signature, when supplied
      * @throws TypeError
      */
     public function __construct(
         string $filePath = '',
         string $sha256sum = '',
         string $signature = '',
-        string $customValidator = '',
+        string|Validator $customValidator = '',
         string $chronicleHash = '',
-        string $trustChannel = Certainty::TRUST_DEFAULT
+        string $trustChannel = Certainty::TRUST_DEFAULT,
+        protected ?string $mldsa44 = null
     ) {
         $this->filePath = $filePath;
         $this->sha256sum = $sha256sum;
         $this->signature = $signature;
         $this->chronicleHash = $chronicleHash;
-        if ($customValidator !== '' && \class_exists($customValidator)) {
-            /** @psalm-suppress MixedMethodCall */
-            $validator = new $customValidator();
-            if (!$validator instanceof Validator) {
+        if ($customValidator instanceof Validator) {
+            $this->customValidator = $customValidator;
+        } elseif ($customValidator !== '') {
+            if (!is_a($customValidator, Validator::class, true)) {
                 throw new TypeError('Invalid validator class');
             }
-            $this->customValidator = $validator;
+            $this->customValidator = new $customValidator();
         }
         $this->trustChannel = $trustChannel;
+    }
+
+    public function getMLDSA44Signature(): ?string
+    {
+        return $this->mldsa44;
     }
 
     /**
@@ -90,14 +101,14 @@ class Bundle
      */
     public function createSymlink(string $destination = '', bool $unlinkIfExists = false): bool
     {
-        if (\file_exists($destination)) {
+        if (file_exists($destination)) {
             if ($unlinkIfExists) {
-                \unlink($destination);
+                unlink($destination);
             } else {
                 throw new FilesystemException('Destination already exists.');
             }
         }
-        return \symlink($this->filePath, $destination);
+        return symlink($this->filePath, $destination);
     }
 
     /**
@@ -106,8 +117,8 @@ class Bundle
      */
     public function getFileContents(): string
     {
-        $contents = \file_get_contents($this->filePath);
-        if (!\is_string($contents)) {
+        $contents = file_get_contents($this->filePath);
+        if (!is_string($contents)) {
             throw new FilesystemException('Could not read file ' . $this->filePath);
         }
         return (string) $contents;
@@ -119,6 +130,34 @@ class Bundle
     public function getFilePath(): string
     {
         return $this->filePath;
+    }
+
+    /**
+     * @throws CertaintyException
+     * @throws Exception\BundleException
+     */
+    public function getReleaseTimestamp(): int
+    {
+        $contents = $this->getFileContents();
+        if (preg_match('/\A## Certainty release: ([0-9]{10}) ([^\r\n]+)\r?\n/', $contents, $match)
+            && $match[2] === $this->trustChannel) {
+            return (int) $match[1];
+        }
+        if ($this->trustChannel === Certainty::TRUST_DEFAULT && preg_match(
+            '/\A##\r?\n## Bundle of CA Root Certificates\r?\n##\r?\n## Certificate data from Mozilla as of: ([^\r\n]+) GMT\r?\n/',
+            $contents,
+            $match
+        )) {
+            $date = DateTimeImmutable::createFromFormat(
+                '!D M j H:i:s Y',
+                $match[1],
+                new DateTimeZone('UTC')
+            );
+            if ($date && $date->format('D M j H:i:s Y') === str_replace('  ', ' ', $match[1])) {
+                return $date->getTimestamp();
+            }
+        }
+        throw new Exception\BundleException('Missing or invalid signed release timestamp.');
     }
 
     /**

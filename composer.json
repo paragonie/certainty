@@ -29,11 +29,15 @@
     "ext-json": "*",
     "guzzlehttp/guzzle": "^6|^7",
     "paragonie/constant_time_encoding": "^1|^2|^3",
-    "paragonie/sodium_compat": "^1|^2"
+    "paragonie/sodium_compat": "^1.25|^2.6"
   },
   "require-dev": {
     "composer/composer": "^1|^2",
+    "paragonie/pqcrypto_compat": "^0|^1",
     "phpunit/phpunit": "^4|^5|^6|^7|^8|^9"
+  },
+  "suggest": {
+    "paragonie/pqcrypto_compat": "Required for ML-DSA-44 key generation and signing with LocalCACertBuilder"
   },
   "scripts": {
     "post-autoload-dump": [

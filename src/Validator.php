@@ -20,6 +20,8 @@ use function strlen;
 
 /**
  * Class Validator
+ * @api
+ * @psalm-consistent-constructor
  * @package ParagonIE\Certainty
  */
 class Validator
@@ -32,6 +34,9 @@ class Validator
      */
     const string PRIMARY_SIGNING_PUBKEY = '1cb438a66110689f1192b511a88030f02049c40d196dc1844f9e752531fdd195';
     const string BACKUP_SIGNING_PUBKEY = 'b1b4ecee6ad36984c319579dc796edcd2e11ed30a1fa0fe8c88e99820cec1550';
+
+    // Override in custom validators to pin a different Base64 verification key.
+    const string MLDSA44_PUBLIC_KEY = MLDSA44::DEFAULT_PUBLIC_KEY;
 
     // Certainty publishes Chronicle entries with a separate key. It cannot sign CA bundles.
     private const string CHRONICLE_PUBLISHER_PUBKEY = '279596bd106444fc2041b005b907184a9403afaaeb1a817415a70d27ff9e379b';
@@ -58,11 +63,13 @@ class Validator
      * @param string $chronicleUrl
      * @param string $chroniclePublicKey
      * @param int $connectTimeout Connection timeout in seconds for Chronicle requests
+     * @param string|null $stateDirectory Trusted release state used during TLS bootstrap
      */
     public function __construct(
         string $chronicleUrl = '',
         string $chroniclePublicKey = '',
-        int $connectTimeout = Certainty::DEFAULT_CONNECT_TIMEOUT
+        int $connectTimeout = Certainty::DEFAULT_CONNECT_TIMEOUT,
+        private readonly ?string $stateDirectory = null
     ) {
         $this->connectTimeout = $connectTimeout;
         if (!$chronicleUrl) {
@@ -84,6 +91,9 @@ class Validator
     public static function checkSha256Sum(Bundle $bundle): bool
     {
         $sha256sum = \hash_file('sha256', $bundle->getFilePath(), true);
+        if ($sha256sum === false) {
+            return false;
+        }
         try {
             return SodiumUtil::hashEquals($bundle->getSha256Sum(true), $sha256sum);
         } catch (SodiumException) {
@@ -123,6 +133,29 @@ class Validator
         }
     }
 
+    public static function getMLDSA44PublicKey(): string
+    {
+        return static::MLDSA44_PUBLIC_KEY;
+    }
+
+    public function checkMLDSA44Signature(Bundle $bundle): bool
+    {
+        $signature = $bundle->getMLDSA44Signature();
+        return $signature !== null
+            && MLDSA44::verify($bundle->getFileContents(), $signature, static::getMLDSA44PublicKey());
+    }
+
+    /**
+     * Only accept a single Base64url path component, including optional padding.
+     *
+     * @psalm-taint-escape ssrf
+     * @psalm-taint-escape url_component
+     */
+    private static function lookupHash(string $hash): ?string
+    {
+        return preg_match('/\A[A-Za-z0-9_-]+={0,2}\z/', $hash) ? $hash : null;
+    }
+
     /**
      * Is this update checked into a Chronicle?
      *
@@ -141,7 +174,8 @@ class Validator
             // Custom validator has opted to fail open here. Who are we to dissent?
             return true;
         }
-        if (empty($bundle->getChronicleHash())) {
+        $hash = self::lookupHash($bundle->getChronicleHash());
+        if ($hash === null) {
             // No chronicle hash? This check fails closed.
             return false;
         }
@@ -154,7 +188,7 @@ class Validator
 
         /** @var Client $guzzle */
         $guzzle = Certainty::getGuzzleClient(
-            new Fetch(dirname($bundle->getFilePath())),
+            new Fetch(dirname($bundle->getFilePath()), $this->stateDirectory),
             $this->connectTimeout
         );
 
@@ -163,7 +197,7 @@ class Validator
         $response = $guzzle->get(
             \rtrim($chronicleUrl, '/') .
             '/lookup/' .
-            $bundle->getChronicleHash()
+            $hash
         );
 
         /** @var string $body */
