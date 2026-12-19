@@ -36,6 +36,7 @@ use ParagonIE\Certainty\Validator;
 class CustomValidator extends Validator
 {
     const PRIMARY_SIGNING_PUBKEY = 'your hex-encoded public key goes here';
+    const MLDSA44_PUBLIC_KEY = 'your Base64 ML-DSA-44 verification key';
     
     // Blank these values to disable Chronicle verification:
     const CHRONICLE_URL = '';
@@ -43,9 +44,33 @@ class CustomValidator extends Validator
 }
 ```
 
-This is what your end users will need.
+Configure the validator in each application that consumes your bundles. Both `Fetch`
+and `RemoteFetch` ignore validator names in manifests, including cached manifests.
+
+```php
+<?php
+use AcmeCorp\Certainty\CustomValidator;
+use ParagonIE\Certainty\RemoteFetch;
+
+$fetch = new RemoteFetch('/path/to/acme/data', 'https://ca.example.com/data');
+$latest = $fetch->setValidatorClass(CustomValidator::class)->getLatestBundle();
+```
+
+For a legacy private distribution without ML-DSA-44, explicitly set
+`const MLDSA44_PUBLIC_KEY = '';` on its trusted validator. This disables manifest
+authentication for that validator. Rows carrying an ML-DSA-44 signature still require
+a valid key. The default channel always requires a signed manifest.
+
+New builds include a signed release timestamp and trust channel in the PEM header.
+Use a unique UTC-dated filename for each release. Rebuild older custom distributions
+that lack a supported signed timestamp before upgrading their clients. For legacy
+Mozilla-based PEMs, Certainty uses the date in the original Mozilla header.
 
 ### Sign and Publish Your CA-Cert Bundle
+
+Certainty 2.x uses `sodium_compat` to verify ML-DSA-44 signatures. Its local builder signs
+PEMs with Ed25519 only. The examples below are for private distributions with an empty
+`MLDSA44_PUBLIC_KEY`. Use Certainty 3.3 or later to publish signed manifests.
 
 At a very high level overview, this is what the workflow will look like:
 
@@ -68,7 +93,7 @@ LocalCACertBuilder::fromBundle($latest)
     ->setSigningKey(Hex::decode('your hex-encoded secret key goes here'))
     ->appendCACertFile('/path/to/your-in-house-ca-certs.pem')
     ->setOutputJsonFile('/path/to/output/ca-certs.json')
-    ->setOutputPemFile('/path/to/output/cacert-' . date('Y-m-d') . '.pem')
+    ->setOutputPemFile('/path/to/output/cacert-' . gmdate('Y-m-d') . '.pem')
     ->save();
 ```
 
@@ -97,7 +122,7 @@ LocalCACertBuilder::fromBundle($latest)
     ->setSigningKey(Hex::decode('your hex-encoded secret key goes here'))
     ->appendCACertFile('/path/to/your-in-house-ca-certs.pem')
     ->setOutputJsonFile('/path/to/output/ca-certs.json')
-    ->setOutputPemFile('/path/to/output/cacert-' . date('Y-m-d') . '.pem')
+    ->setOutputPemFile('/path/to/output/cacert-' . gmdate('Y-m-d') . '.pem')
     /* This is the new part: */
     ->setChronicle(
         'https://foo-chronicle.example.com/',

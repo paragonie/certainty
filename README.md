@@ -74,10 +74,14 @@ See [the documentation](docs/README.md).
 
 ## What Certainty Does
 
-Certainty maintains a repository of all the `cacert.pem` files since 2017, along with a sha256sum and
-Ed25519 signature of each file. When you request the latest bundle, Certainty will check both these
-values (the latter can only be signed by a key held by Paragon Initiative Enterprises, LLC) for each
-entry in the JSON value, and return the latest bundle that passes validation.
+Certainty includes recent `cacert.pem` bundles and records each file's SHA-256 checksum and Ed25519 signature in
+`data/ca-certs.json`. New rows can include an additional ML-DSA-44 signature over the PEM. The default channel requires
+a detached ML-DSA-44 signature over the entire manifest.
+
+[RemoteFetch](docs/features/RemoteFetch.md) verifies downloaded bundles before replacing the local manifest. It uses the
+release time in each signed PEM to prevent fallback below a previously accepted release.
+Both fetchers persist this minimum. Configure a [protected state directory](docs/features/RemoteFetch.md#rollback-protection)
+when another party can modify the bundle directory.
 
 The cacert.pem files contained within are [reproducible from Mozilla's bundle](https://curl.haxx.se/docs/mk-ca-bundle.html).
 

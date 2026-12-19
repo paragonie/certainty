@@ -2,8 +2,10 @@
 namespace ParagonIE\Certainty\Tests;
 
 use ParagonIE\Certainty\Bundle;
+use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\Validator;
 use ParagonIE\ConstantTime\Hex;
+use SodiumException;
 
 /**
  * Class CustomValidator
@@ -14,6 +16,13 @@ use ParagonIE\ConstantTime\Hex;
  */
 class CustomValidator extends Validator
 {
+    public static $mlPublicKey = '';
+
+    public static function getMLDSA44PublicKey()
+    {
+        return self::$mlPublicKey;
+    }
+
     /**
      * @var string
      */
@@ -32,11 +41,12 @@ class CustomValidator extends Validator
      * @param bool $backupKey Use the backup key? (Only if the primary is compromsied.)
      * @return bool
      *
-     * @throws \SodiumException
+     * @throws SodiumException
+     * @throws CertaintyException
      */
     public function checkEd25519Signature(Bundle $bundle, $backupKey = false)
     {
-        return \sodium_crypto_sign_verify_detached(
+        return \ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
             $bundle->getSignature(true),
             $bundle->getFileContents(),
             Hex::decode(self::$publicKey)

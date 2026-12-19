@@ -11,9 +11,12 @@ use ParagonIE\Certainty\Exception\InvalidResponseException;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use ParagonIE\ConstantTime\Binary;
 use ParagonIE\ConstantTime\Hex;
+use ParagonIE_Sodium_Compat;
+use SodiumException;
 
 /**
  * Class LocalCACertBuilder
+ * @api
  * @package ParagonIE\Certainty
  */
 class LocalCACertBuilder extends Bundle
@@ -83,7 +86,9 @@ class LocalCACertBuilder extends Bundle
             $old->getSha256Sum(),
             $old->getSignature()
         );
-        $new->customValidator = $old->getValidator();
+        if ($old->hasCustom()) {
+            $new->customValidator = $old->getValidator();
+        }
         $new->trustChannel = $old->getTrustChannel();
         return $new;
     }
@@ -96,10 +101,7 @@ class LocalCACertBuilder extends Bundle
      */
     public function loadOriginal()
     {
-        $this->original = \file_get_contents($this->filePath);
-        if (!\is_string($this->original)) {
-            throw new FilesystemException('Could not read contents of CACert file provided.');
-        }
+        $this->original = $this->getFileContents();
         return $this;
     }
 
@@ -138,7 +140,7 @@ class LocalCACertBuilder extends Bundle
      * @throws EncodingException
      * @throws InvalidResponseException
      * @throws GuzzleException
-     * @throws \SodiumException
+     * @throws SodiumException
      */
     protected function commitToChronicle($sha256sum, $signature)
     {
@@ -158,7 +160,7 @@ class LocalCACertBuilder extends Bundle
         if (!\is_string($body)) {
             throw new EncodingException('Could not build a valid JSON message.');
         }
-        $signature = \ParagonIE_Sodium_Compat::crypto_sign_detached($body, $this->secretKey);
+        $signature = ParagonIE_Sodium_Compat::crypto_sign_detached($body, $this->secretKey);
 
         $http = Certainty::getGuzzleClient(new Fetch(dirname($this->getFilePath())));
         /** @var Response $response */
@@ -186,7 +188,7 @@ class LocalCACertBuilder extends Bundle
         foreach ($sigHeaders as $sigLine) {
             /** @var string $sig */
             $sig = Base64UrlSafe::decode($sigLine);
-            $validSig = $validSig || \ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
+            $validSig = $validSig || ParagonIE_Sodium_Compat::crypto_sign_verify_detached(
                 $sig,
                 $responseBody,
                 $this->chroniclePublicKey
@@ -215,15 +217,15 @@ class LocalCACertBuilder extends Bundle
      *
      * @param bool $raw
      * @return string
-     * @throws \SodiumException
+     * @throws SodiumException
      */
     public function getPublicKey($raw = false)
     {
         if ($raw) {
-            return \ParagonIE_Sodium_Compat::crypto_sign_publickey_from_secretkey($this->secretKey);
+            return ParagonIE_Sodium_Compat::crypto_sign_publickey_from_secretkey($this->secretKey);
         }
         return Hex::encode(
-            \ParagonIE_Sodium_Compat::crypto_sign_publickey_from_secretkey($this->secretKey)
+            ParagonIE_Sodium_Compat::crypto_sign_publickey_from_secretkey($this->secretKey)
         );
     }
 
@@ -232,7 +234,11 @@ class LocalCACertBuilder extends Bundle
      *
      * @return bool
      * @throws CertaintyException
-     * @throws \SodiumException
+     * @throws EncodingException
+     * @throws FilesystemException
+     * @throws GuzzleException
+     * @throws InvalidResponseException
+     * @throws SodiumException
      *
      * @psalm-suppress RedundantConditionGivenDocblockType
      */
@@ -253,14 +259,16 @@ class LocalCACertBuilder extends Bundle
                 'No output file path for combined certificates specified.'
             );
         }
+        $released = time();
+        $contents = "## Certainty release: {$released} {$this->trustChannel}\n" . $this->contents;
         /** @var string $return */
-        $return = \file_put_contents($this->outputPem, $this->contents);
+        $return = \file_put_contents($this->outputPem, $contents);
         if (!\is_int($return)) {
             throw new FilesystemException('Could not save PEM file.');
         }
-        $sha256sum = \hash('sha256', $this->contents);
-        $signature = \ParagonIE_Sodium_Compat::crypto_sign_detached(
-            $this->contents,
+        $sha256sum = hash('sha256', $contents);
+        $signature = ParagonIE_Sodium_Compat::crypto_sign_detached(
+            $contents,
             $this->secretKey
         );
 
@@ -275,13 +283,12 @@ class LocalCACertBuilder extends Bundle
         } else {
             $json = [];
         }
-        $pieces = \explode('/', \trim($this->outputPem, '/'));
+        $pieces = explode('/', \trim($this->outputPem, '/'));
 
         // Put at the front of the array
         $entry = [
-            'custom' => \get_class($this->customValidator),
-            'date' => \date('Y-m-d'),
-            'file' => \array_pop($pieces),
+            'date' => gmdate('Y-m-d', $released),
+            'file' => array_pop($pieces),
             'sha256' => $sha256sum,
             'signature' => Hex::encode($signature),
             'trust-channel' => $this->trustChannel
@@ -300,8 +307,15 @@ class LocalCACertBuilder extends Bundle
         $this->sha256sum = $sha256sum;
         $this->signature = $signature;
 
-        $return = \file_put_contents($this->outputJson, $jsonSave);
-        return \is_int($return);
+        $directory = dirname($this->outputJson);
+        $staged = new StagedUpdate($directory);
+        try {
+            $jsonPath = $staged->write($jsonSave);
+            $staged->install($jsonPath, $this->outputJson);
+        } finally {
+            $staged->cleanup();
+        }
+        return true;
     }
 
     /**
@@ -338,20 +352,17 @@ class LocalCACertBuilder extends Bundle
      * Specify the fully qualified class name for your custom
      * Validator class.
      *
-     * @param string $string
+     * @param mixed $string
      * @return self
      * @throws \TypeError
-     *
-     * @psalm-suppress MixedMethodCall
      */
     public function setCustomValidator($string = '')
     {
-        if (\class_exists($string)) {
-            $newClass = new $string();
-            if (!($newClass instanceof Validator)) {
+        if ($string !== '') {
+            if (!Validator::isValidatorClass($string)) {
                 throw new \TypeError('Invalid validator class');
             }
-            $this->customValidator = $newClass;
+            $this->customValidator = new $string();
         }
         return $this;
     }
