@@ -2,6 +2,7 @@
 /local/dev-testing
 /local/keys.json
 /composer.lock
+/data/*.cache
 /test/static/*/*.cache
 /test/static/*/*.json
 /test/static/*/*.pem

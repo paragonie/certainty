@@ -1,5 +1,9 @@
 <?xml version="1.0"?>
+<!-- Psalm 7 auto-loads a PHPUnit plugin that requires a newer PHPUnit API. This scan covers src only. -->
+<!-- The installed sodium_compat 2.x source requires a PHP 8.1 parser. Test older PHP separately. -->
 <psalm
+    phpVersion="8.1"
+    loadLibraryPlugins="false"
     name="Certainty Psalm Rules"
     useDocblockTypes="true"
 >

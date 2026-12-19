@@ -2,10 +2,13 @@
 namespace ParagonIE\Certainty;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\GuzzleException;
 use ParagonIE\Certainty\Exception\CertaintyException;
+use SodiumException;
 
 /**
  * Class Certainty
+ * @api
  * @package ParagonIE\Certainty
  */
 class Certainty
@@ -14,22 +17,33 @@ class Certainty
     const CHRONICLE_CLIENT_ID = 'Chronicle-Client-Key-ID';
     const ED25519_HEADER = 'Body-Signature-Ed25519';
     const TRUST_DEFAULT = 'Mozilla';
+    const DEFAULT_CONNECT_TIMEOUT = 5;
 
     /**
      * @param Fetch|null $fetch
      * @param int $timeout
      *
      * @return Client
-     * @throws \SodiumException
+     * @throws SodiumException
+     * @throws GuzzleException
      */
-    public static function getGuzzleClient(Fetch $fetch = null, $timeout = 5)
-    {
+    public static function getGuzzleClient(
+        $fetch = null,
+        $timeout = self::DEFAULT_CONNECT_TIMEOUT
+    ) {
         $options = ['verify' => true];
         if (!\is_null($fetch)) {
+            /** @psalm-suppress DocblockTypeContradiction PHP 5 lacks nullable type hints. */
+            if (!$fetch instanceof Fetch) {
+                throw new \TypeError('Expected a Fetch instance.');
+            }
             try {
-                $options['verify'] = $fetch->getLatestBundle()->getFilePath();
+                // Chronicle uses this client too. Verify the signature locally to avoid a recursive lookup.
+                $options['verify'] = $fetch
+                    ->getBundleForTls()
+                    ->getFilePath();
             } catch (CertaintyException $ex) {
-                // Fail closed just for usability. We're verifying anyway.
+                // Keep Guzzle's default CA verification when no signed bundle is available.
             }
         }
 

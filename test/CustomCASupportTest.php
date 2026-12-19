@@ -1,44 +1,36 @@
 <?php
 namespace ParagonIE\Certainty\Tests;
 
-use ParagonIE\Certainty\Composer;
+use ParagonIE\Certainty\Bundle;
 use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\Exception\CryptoException;
 use ParagonIE\ConstantTime\Hex;
 use ParagonIE\Certainty\Fetch;
 use ParagonIE\Certainty\LocalCACertBuilder;
-use PHPUnit\Framework\TestCase;
+use TypeError;
 
 
 /**
  * Class CustomCASupportTest
  * @package ParagonIE\Certainty\Tests
  */
-class CustomCASupportTest extends TestCase
+class CustomCASupportTest extends TemporaryDirectoryTestCase
 {
-    /**
-     * @var string
-     */
-    protected $defaultDir;
-
-    /**
-     * @before
-     */
-    public function before()
+    public function testValidatorTypeCheckedBeforeConstruction()
     {
-        $this->defaultDir = dirname(__DIR__) . '/data';
-        if (!\is_dir($this->defaultDir)) {
-            \mkdir($this->defaultDir);
+        UnrelatedClass::$count = 0;
+        foreach ([
+            function () { return new Bundle('', '', '', UnrelatedClass::class); },
+            function () { return (new LocalCACertBuilder())->setCustomValidator(UnrelatedClass::class); },
+            function () { return (new Fetch($this->dir))->setValidatorClass(UnrelatedClass::class); },
+        ] as $construct) {
+            try {
+                $construct();
+                $this->fail('Accepted a non-validator class.');
+            } catch (TypeError $ex) {
+                $this->assertSame(0, UnrelatedClass::$count);
+            }
         }
-    }
-
-    /**
-     * @afterClass
-     */
-    public function after()
-    {
-        \unlink(__DIR__ . '/static/combined.pem');
-        \unlink(__DIR__ . '/static/ca-certs.json');
     }
 
     /**
@@ -54,26 +46,41 @@ class CustomCASupportTest extends TestCase
         $secretKey = \ParagonIE_Sodium_Compat::crypto_sign_secretkey($keypair);
         $publicKey = \ParagonIE_Sodium_Compat::crypto_sign_publickey($keypair);
 
+        CustomValidator::$mlPublicKey = '';
         $validator = new CustomValidator();
         $validator::setPublicKey(Hex::encode($publicKey));
 
-        $latest = (new Fetch($this->defaultDir))->getLatestBundle();
+        $latest = (new Fetch(dirname(__DIR__) . '/data'))->getLatestBundle();
         LocalCACertBuilder::fromBundle($latest)
             ->setCustomValidator(CustomValidator::class)
-            ->setOutputPemFile(__DIR__ . '/static/combined.pem')
-            ->setOutputJsonFile(__DIR__ . '/static/ca-certs.json')
+            ->setOutputPemFile($this->dir . '/combined.pem')
+            ->setOutputJsonFile($this->dir . '/ca-certs.json')
             ->setSigningKey($secretKey)
             ->appendCACertFile(__DIR__ . '/static/repeat-globalsign.pem')
             ->save();
 
-        $customLatest = (new Fetch(__DIR__ . '/static'))->getLatestBundle();
+        $customLatest = (new Fetch($this->dir))->setValidatorClass(CustomValidator::class)->getLatestBundle();
         $this->assertSame(
-            \hash_file('sha256', __DIR__ . '/static/combined.pem'),
+            \hash_file('sha256', $this->dir . '/combined.pem'),
             $customLatest->getSha256Sum()
         );
         $this->assertTrue(file_exists($customLatest->getFilePath()), 'File does not exist');
 
         $this->assertTrue($validator->checkEd25519Signature($customLatest));
+        $this->assertNull($customLatest->getMLDSA44Signature());
+        $verified = (new Fetch($this->dir))->setValidatorClass(CustomValidator::class)->getLatestBundle(true);
+        $this->assertInstanceOf(CustomValidator::class, $verified->getValidator());
+        $this->assertGreaterThan(0, $verified->getReleaseTimestamp());
     }
 
+}
+
+class UnrelatedClass
+{
+    public static $count = 0;
+
+    public function __construct()
+    {
+        ++self::$count;
+    }
 }
