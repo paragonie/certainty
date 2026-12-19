@@ -8,6 +8,7 @@ use SodiumException;
 
 /**
  * Class Certainty
+ * @api
  * @package ParagonIE\Certainty
  */
 class Certainty
@@ -35,7 +36,7 @@ class Certainty
             try {
                 // Chronicle uses this client too. Verify the signature locally to avoid a recursive lookup.
                 $options['verify'] = $fetch
-                    ->getLatestBundle(true, false)
+                    ->getBundleForTls()
                     ->getFilePath();
             } catch (CertaintyException) {
                 // Keep Guzzle's default CA verification when no signed bundle is available.

@@ -9,6 +9,7 @@ use ParagonIE\Certainty\Certainty;
 use ParagonIE\Certainty\Exception\BundleException;
 use ParagonIE\Certainty\Fetch;
 use ParagonIE\Certainty\LocalCACertBuilder;
+use ParagonIE\Certainty\MLDSA44;
 use ParagonIE\Certainty\RemoteFetch;
 use ParagonIE\Certainty\Validator;
 use ParagonIE\ConstantTime\Base64UrlSafe;
@@ -22,23 +23,24 @@ class ChronicleTest extends TemporaryDirectoryTestCase
         parent::setUp();
         $rows = json_decode(file_get_contents(__DIR__ . '/../data/ca-certs.json'), true);
         $this->rows = array_slice($rows, 0, 2);
-        foreach ($this->rows as $i => $row) {
-            $this->rows[$i]['custom'] = ChronicleTestValidator::class;
-        }
         ChronicleTestValidator::$checks = [];
     }
 
-    private function fetch(array $rows = []): RemoteFetch
+    private function fetch(array $rows = [], bool $custom = true): RemoteFetch
     {
         $responses = [];
         if ($rows) {
             $responses[] = new Response(200, [], json_encode($rows));
             foreach ($rows as $row) {
+                if (!is_string($row['signature'])) {
+                    continue;
+                }
                 $pem = file_get_contents(__DIR__ . '/../data/' . $row['file']);
                 $responses[] = new Response(200, [], str_replace("\r\n", "\n", $pem));
             }
         }
-        return new RemoteFetch($this->dir, http: new Client(['handler' => new MockHandler($responses)]));
+        $fetch = new RemoteFetch($this->dir, http: new Client(['handler' => new MockHandler($responses)]));
+        return $fetch->setValidatorClass($custom ? ChronicleTestValidator::class : LegacyValidator::class);
     }
 
     private function assertRejected(RemoteFetch $fetch, ?bool $chronicle = null): void
@@ -55,24 +57,25 @@ class ChronicleTest extends TemporaryDirectoryTestCase
     {
         $this->rows[0]['chronicle'] = 'missing';
         $fetch = $this->fetch([$this->rows[0]]);
-        $this->assertCount(1, $fetch->getAllBundles());
         $this->assertRejected($fetch);
         $this->assertSame(['missing'], ChronicleTestValidator::$checks);
-        $data = json_decode(file_get_contents($this->dir . '/ca-certs.json'), true);
-        $this->assertStringContainsString('Chronicle', $data[0]['bad-bundle']);
-        $this->assertSame([], $this->fetch()->getAllBundles());
+        $this->assertFileDoesNotExist($this->dir . '/ca-certs.json');
+        $this->assertFileDoesNotExist($this->dir . '/ca-certs.cache');
     }
 
-    public function testListedDownloadStillNeedsVerificationInANewInstance(): void
+    public function testListingCannotPublishAnUnverifiedDownload(): void
     {
         $this->rows[0]['chronicle'] = 'missing';
-        $this->fetch([$this->rows[0]])->getAllBundles();
-        $this->assertSame([], ChronicleTestValidator::$checks);
-        $this->assertRejected($this->fetch());
-        $this->assertSame(['missing'], ChronicleTestValidator::$checks);
+        try {
+            $this->fetch([$this->rows[0]])->getAllBundles();
+            $this->fail('Listing published a rejected bundle.');
+        } catch (BundleException) {
+            $this->assertSame(['missing'], ChronicleTestValidator::$checks);
+            $this->assertFileDoesNotExist($this->dir . '/ca-certs.json');
+        }
     }
 
-    public function testFallbackMarksTheCorrectManifestRow(): void
+    public function testFallbackOmitsTheRejectedManifestRow(): void
     {
         [$latest, $older] = $this->rows;
         $latest['chronicle'] = 'missing';
@@ -119,8 +122,7 @@ class ChronicleTest extends TemporaryDirectoryTestCase
         $this->assertSame($older['sha256'], $fetch->getLatestBundle()->getSha256Sum());
         $this->assertSame([$older['chronicle']], ChronicleTestValidator::$checks);
         $data = json_decode(file_get_contents($this->dir . '/ca-certs.json'), true);
-        $this->assertArrayNotHasKey('bad-bundle', $data[0]);
-        $this->assertStringContainsString('Ed25519', $data[1]['bad-bundle']);
+        $this->assertSame([$older['file']], array_column($data, 'file'));
         $this->assertSame($older['sha256'], $this->fetch()->getLatestBundle()->getSha256Sum());
     }
 
@@ -133,13 +135,24 @@ class ChronicleTest extends TemporaryDirectoryTestCase
         $this->assertSame([$older['chronicle']], ChronicleTestValidator::$checks);
     }
 
+    private function seedLocalManifest(array $rows): void
+    {
+        $manifest = file_get_contents(__DIR__ . '/../data/ca-certs.json');
+        file_put_contents($this->dir . '/ca-certs.json', $manifest);
+        $name = MLDSA44::manifestFilename($manifest);
+        copy(__DIR__ . '/../data/' . $name, $this->dir . '/' . $name);
+        foreach ($rows as $row) {
+            $pem = file_get_contents(__DIR__ . '/../data/' . $row['file']);
+            $contents = str_replace("\r\n", "\n", $pem);
+            file_put_contents($this->dir . '/' . $row['file'], $contents);
+        }
+    }
+
     public function testTlsBootstrapChecksSignaturesBeforeFirstSelection(): void
     {
         [$latest, $older] = $this->rows;
-        unset($latest['custom'], $older['custom']);
-        $latest['signature'] = '00';
-        // Listing downloads both files without validating either one.
-        $this->assertCount(2, $this->fetch([$latest, $older])->getAllBundles());
+        $this->seedLocalManifest([$latest, $older]);
+        file_put_contents($this->dir . '/' . $latest['file'], 'corrupt');
 
         $fetch = new RemoteFetch($this->dir);
         $http = (new \ReflectionProperty(RemoteFetch::class, 'http'))->getValue($fetch);
@@ -150,8 +163,8 @@ class ChronicleTest extends TemporaryDirectoryTestCase
     public function testTlsBootstrapUsesSystemTrustWhenNoSignatureVerifies(): void
     {
         $row = $this->rows[0];
-        $row['signature'] = $this->rows[1]['signature'];
-        $this->fetch([$row])->getAllBundles();
+        $this->seedLocalManifest([$row]);
+        file_put_contents($this->dir . '/' . $row['file'], 'corrupt');
 
         $http = Certainty::getGuzzleClient(new Fetch($this->dir));
         $this->assertTrue($http->getConfig('verify'));
@@ -173,8 +186,8 @@ class ChronicleTest extends TemporaryDirectoryTestCase
     public function testConfiguredChronicleKeyIsUsedForOrdinaryBundles(): void
     {
         $row = $this->rows[0];
-        unset($row['custom']);
-        $fetch = $this->fetch([$row]);
+        $row['custom'] = ChronicleTestValidator::class;
+        $fetch = $this->fetch([$row], false);
         // The key is decoded before any network request.
         $fetch->setChronicle('https://example.invalid/chronicle', '!invalid!');
         $this->expectException(\RangeException::class);
@@ -215,8 +228,8 @@ class ChronicleTest extends TemporaryDirectoryTestCase
     public function testMissingChronicleHashRejectsOrdinaryBundle(): void
     {
         $row = $this->rows[0];
-        unset($row['custom'], $row['chronicle']);
-        $this->assertRejected($this->fetch([$row]));
+        unset($row['chronicle']);
+        $this->assertRejected($this->fetch([$row], false));
     }
 
     public function testChangedChronicleHashRequiresANewCheck(): void

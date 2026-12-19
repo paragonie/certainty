@@ -111,20 +111,71 @@ $fetcher = new RemoteFetch(
 
 ### Verifying downloaded bundles
 
-`getAllBundles()` lists bundles without validating them. 
+The default channel requires an ML-DSA-44 signature for `ca-certs.json`. Both `Fetch` and
+`RemoteFetch` verify it using a public key pinned in the library. The signature filename
+is `cacert-<sha256>.json.sig`, where `<sha256>` is the lowercase hex SHA-256 of the exact
+JSON bytes. Whitespace, line endings and trailing newlines are significant.
 
-By default, `getLatestBundle()` checks the file hash, Ed25519 signature and Chronicle entry before returning a 
-downloaded bundle, even if another instance downloaded it.
+`RemoteFetch` obtains the matching signature locally or from the same remote directory and
+verifies it before processing manifest entries. It stages new PEM files and verifies every
+listed bundle's SHA-256 and Ed25519 signature. An optional `mldsa44` field adds a second
+required check for that row. Chronicle still authenticates records with Ed25519.
 
-If a check fails, Certainty skips that bundle and tries the next newest one. If none pass, the method throws 
-`BundleException`.
+A signed update must pass all bundle checks and the configured Chronicle policy for the
+selected release. A failed download or rejected update leaves the active manifest and
+refresh time unchanged. The client installs the signature alongside the exact signed JSON,
+replacing the manifest with a same-directory rename.
 
-The download timestamp in `ca-certs.cache` controls updates. A separate local file, `ca-certs-chronicle.cache`, records 
-the last successful Chronicle lookup. A missing or mismatched record requires a new lookup, including on the first use
-of an older cache after upgrading. The file hash and signature are still checked on each call.
+Configure a [custom validator](LocalCACertBuilder.md#create-a-custom-validator) in application
+code with `setValidatorClass()`. The manifest cannot select a PHP class. Keep a separate data
+directory for each trust policy.
 
-Use `getLatestBundle(null, true)` to force a fresh Chronicle lookup. Passing `false` as the second argument skips the 
-lookup for that call and does not record a successful check.
+Both fetchers check the SHA-256 and Ed25519 signature in `getLatestBundle()`, even
+when the first argument is `false`. Passing `true` as the second
+argument forces a fresh Chronicle lookup. Passing `false` skips Chronicle for that call
+and does not record a successful lookup. Only the selected release needs a Chronicle check.
+`getAllBundles()` also verifies an expired update before installing it. Its result is an
+inventory that can include historical releases. Use `getLatestBundle()` for TLS.
+
+### Rollback protection
+
+Both `Fetch` and `RemoteFetch` persist the highest verified release timestamp in
+`ca-certs-release-<channel hash>.cache`. Each successful selection must meet that
+minimum, even after a restart. A failed check, a local inventory listing or an internal
+TLS bootstrap cannot advance the minimum. With the default validator, `RemoteFetch`
+also checks the signed release shipped with Certainty when initializing a new directory.
+
+By default, Certainty stores state in the data directory. **If another party can
+replace the data directory, keep state in a separate protected directory.** A writer
+who can also replace the state can erase the history needed to detect a replay.
+Create the directory in advance and give the application read and write access.
+Use the same state directory for readers of the same distribution and trust policy.
+
+```php
+use ParagonIE\Certainty\Fetch;
+use ParagonIE\Certainty\RemoteFetch;
+
+$data = '/srv/certainty/data';
+$state = '/var/lib/my-app/certainty';
+$updater = new RemoteFetch($data, stateDirectory: $state);
+$reader = new Fetch($data, stateDirectory: $state);
+```
+
+Preserve the release file across deployments. When moving existing state, stop writers
+and copy the trusted release file into the new directory before switching readers.
+An empty directory starts a new history. Provision a trusted initial release for
+standalone readers. A read-only bundle directory also requires a writable state
+directory for the first selection and each newer release.
+
+Certainty raises an exception if it cannot persist a new minimum or if only older
+bundles are available. Restore the last verified PEM or fetch a newer release.
+
+A source can withhold newer releases or replay the current signed manifest. The client cannot
+prove it has the newest release available or detect a source that keeps serving the same
+valid release. Custom distributions should provision a trusted initial bundle.
+
+`ca-certs.cache` controls the refresh interval. `ca-certs-chronicle.cache` records the last
+successful lookup. Certainty uses `ca-certs-update.cache` to serialize concurrent updates.
 
 ### Changing the Time Between Remote Fetches
 

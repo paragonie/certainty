@@ -3,6 +3,7 @@ namespace ParagonIE\Certainty\Tests;
 
 use ParagonIE\Certainty\Exception\CertaintyException;
 use ParagonIE\Certainty\Fetch;
+use Throwable;
 
 /**
  * Class FetchTest
@@ -46,27 +47,74 @@ class FetchTest extends TemporaryDirectoryTestCase
 
     /**
      * @covers \ParagonIE\Certainty\Fetch
-     * @throws
+     * @throws Throwable
      */
     public function testEmptyJson()
     {
         $this->assertSame(
             [],
-            (new Fetch($this->root . 'data-empty'))->getAllBundles()
+            (new Fetch($this->root . 'data-empty'))
+                ->setValidatorClass(LegacyValidator::class)
+                ->getAllBundles()
         );
     }
 
     /**
-     * @covers \ParagonIE\Certainty\Fetch
+     * @throws Throwable
+     */
+    public function testManifestCannotRequestAutoloading(): void
+    {
+        $row = json_decode(file_get_contents($this->defaultDir . '/ca-certs.json'), true)[0];
+        $row['custom'] = 'UnconfiguredValidator';
+        copy($this->defaultDir . '/' . $row['file'], $this->dir . '/' . $row['file']);
+        file_put_contents($this->dir . '/ca-certs.json', json_encode([$row]));
+        $autoload = static function (string $class) use ($row): void {
+            if ($class === $row['custom']) {
+                self::fail('The manifest triggered autoloading.');
+            }
+        };
+        spl_autoload_register($autoload);
+        try {
+            $fetch = (new Fetch($this->dir))->setValidatorClass(LegacyValidator::class);
+            $this->assertInstanceOf(LegacyValidator::class, $fetch->getLatestBundle()->getValidator());
+            $this->assertInstanceOf(
+                ChronicleTestValidator::class,
+                $fetch->getAllBundles(ChronicleTestValidator::class)[0]->getValidator()
+            );
+        } finally {
+            spl_autoload_unregister($autoload);
+        }
+    }
+
+    /**
+     * @throws Throwable
+     */
+    public function testOnlyContainedLocalPemFilesAreListed(): void
+    {
+        $row = json_decode(file_get_contents($this->defaultDir . '/ca-certs.json'), true)[0];
+        copy($this->defaultDir . '/' . $row['file'], $this->dir . '/combined.pem');
+        $row['file'] = 'combined.pem';
+        $rows = [$row];
+        foreach (['../' . basename($this->dir) . '/combined.pem', './combined.pem', 'combined.pem' . "\n", [], null] as $file) {
+            $rows[] = ['file' => $file] + $row;
+        }
+        if (@symlink($this->dir . '/combined.pem', $this->dir . '/link.pem')) {
+            $rows[] = ['file' => 'link.pem'] + $row;
+        }
+        file_put_contents($this->dir . '/ca-certs.json', json_encode($rows));
+        $this->assertCount(1, (new Fetch($this->dir))->setValidatorClass(LegacyValidator::class)->getAllBundles());
+    }
+
+    /**
+     * @throws Throwable
      */
     public function testInvalid()
     {
-        // Rejection writes a bad-bundle marker into the manifest.
         foreach (['ca-certs.json', 'cacert-2017-09-20.pem'] as $file) {
             copy($this->root . 'data-invalid/' . $file, $this->dir . '/' . $file);
         }
         try {
-            (new Fetch($this->dir))->getLatestBundle();
+            (new Fetch($this->dir))->setValidatorClass(LegacyValidator::class)->getLatestBundle();
             $this->fail('Expected an exception.');
         } catch (\Exception $ex) {
             $this->assertSame(
@@ -79,6 +127,7 @@ class FetchTest extends TemporaryDirectoryTestCase
     /**
      * @throws CertaintyException
      * @throws \SodiumException
+     * @throws Throwable
      */
     public function testLiveDataDir()
     {
